@@ -108,6 +108,7 @@ sudo apt-get install -y \
     clang clang-format clang-tidy \
     libssl-dev libboost-all-dev \
     libprotobuf-dev protobuf-compiler \
+    libarrow-dev libparquet-dev \
     libpqxx-dev postgresql-client \
     python3-pip python3-venv
 ```

@@ -3,6 +3,7 @@
 #include "nexus/market_data/upstox_feed.hpp"
 #include "nexus/order_book/order_book.hpp"
 #include "nexus/order_book/bar_aggregator.hpp"
+#include "nexus/storage/parquet_writer.hpp"
 #include "nexus/risk/risk_manager.hpp"
 #include "nexus/oms/order_manager.hpp"
 #include "nexus/strategy/sample_strategy.hpp"
@@ -58,11 +59,15 @@ int main() {
     // e. Create OrderBook for instrument_id=1
     nexus::order_book::OrderBook order_book{1};
 
-    // f. Create BarAggregator for instrument_id=1, interval=60s, prints bar on close
+    // f. Create ParquetWriter for tick and bar persistence
+    nexus::storage::ParquetWriter parquet_writer{{"data", 1000}};
+
+    // g. Create BarAggregator for instrument_id=1, interval=60s, prints bar on close
     nexus::order_book::BarAggregator bar_agg{
         1,  // instrument_id
         60, // interval_seconds
-        [](const nexus::core::BarData& bar) {
+        [&parquet_writer](const nexus::core::BarData& bar) {
+            parquet_writer.write_bar(bar);
             std::cout << "[BAR] open=" << bar.open
                       << " high=" << bar.high
                       << " low="  << bar.low
@@ -71,13 +76,13 @@ int main() {
         }
     };
 
-    // g. Create UpstoxFeedClient
+    // h. Create UpstoxFeedClient
     nexus::market_data::UpstoxFeedClient feed_client{
         "STUB",
         {"NSE_EQ|INE002A01018"},
-        [&order_book, &bar_agg, &strategy](const nexus::core::MarketEvent& event) {
+        [&order_book, &bar_agg, &strategy, &parquet_writer](const nexus::core::MarketEvent& event) {
             // Dispatch per event type
-            std::visit([&order_book, &bar_agg, &strategy](auto&& ev) {
+            std::visit([&order_book, &bar_agg, &strategy, &parquet_writer](auto&& ev) {
                 using T = std::decay_t<decltype(ev)>;
                 if constexpr (std::is_same_v<T, nexus::core::BookUpdate>) {
                     // Update BBO from first bid/ask levels
@@ -88,6 +93,7 @@ int main() {
                     }
                 } else if constexpr (std::is_same_v<T, nexus::core::TickData>) {
                     bar_agg.on_tick(ev);
+                    parquet_writer.write_tick(ev);
                 }
                 // strategy receives all events (convert back to MarketEvent)
             }, event);
@@ -97,13 +103,13 @@ int main() {
         }
     };
 
-    // h. Connect
+    // i. Connect
     feed_client.connect();
 
     nexus::core::Logger::instance().log(nexus::core::LogLevel::INFO,
                                         "NEXUS engine running. Press Ctrl+C to stop.");
 
-    // i. Main loop
+    // j. Main loop
     while (g_running.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds{100});
     }
@@ -111,8 +117,9 @@ int main() {
     nexus::core::Logger::instance().log(nexus::core::LogLevel::INFO,
                                         "Shutting down NEXUS engine...");
 
-    // j. Disconnect feed
+    // k. Disconnect feed and flush storage
     feed_client.disconnect();
+    parquet_writer.close();
 
     // k. Shutdown logger
     nexus::core::Logger::instance().shutdown();

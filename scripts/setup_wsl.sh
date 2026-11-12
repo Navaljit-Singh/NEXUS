@@ -22,6 +22,8 @@ sudo apt-get install -y \
     libboost-all-dev \
     libprotobuf-dev \
     protobuf-compiler \
+    libarrow-dev \
+    libparquet-dev \
     libpqxx-dev \
     postgresql-client \
     python3-pip \
