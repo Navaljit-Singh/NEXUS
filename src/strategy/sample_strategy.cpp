@@ -16,24 +16,35 @@ void EMACrossStrategy::on_bar(const nexus::core::BarData& bar) {
     const double slow = slow_ema_.value();
 
     if (fast > slow && !last_signal_buy_) {
-        nexus::core::Logger::instance().log(
-            nexus::core::LogLevel::INFO,
-            "EMA Cross BUY signal");
         last_signal_buy_ = true;
+        NEXUS_LOG_INFO("EMA Cross BUY signal for instrument=", bar.instrument_id,
+                       " close=", close);
+        if (on_signal_cb_) {
+            SignalResult sig{};
+            sig.action       = SignalResult::Action::Buy;
+            sig.target_price = bar.close;
+            sig.quantity     = order_qty_;
+            sig.reason       = "EMA fast crossed above slow";
+            on_signal_cb_(sig, bar.instrument_id);
+        }
     } else if (fast < slow && last_signal_buy_) {
-        nexus::core::Logger::instance().log(
-            nexus::core::LogLevel::INFO,
-            "EMA Cross SELL signal");
         last_signal_buy_ = false;
+        NEXUS_LOG_INFO("EMA Cross SELL signal for instrument=", bar.instrument_id,
+                       " close=", close);
+        if (on_signal_cb_) {
+            SignalResult sig{};
+            sig.action       = SignalResult::Action::Sell;
+            sig.target_price = bar.close;
+            sig.quantity     = order_qty_;
+            sig.reason       = "EMA fast crossed below slow";
+            on_signal_cb_(sig, bar.instrument_id);
+        }
     }
 }
 
-void EMACrossStrategy::on_tick(const nexus::core::TickData& tick) {
-    // Lightweight stub: log the last-traded price for observability.
-    // A more complete implementation would feed tick.ltp into an RSI/VWAP here.
-    nexus::core::Logger::instance().log(
-        nexus::core::LogLevel::DEBUG,
-        "Tick ltp=" + std::to_string(tick.ltp.to_double()));
+void EMACrossStrategy::on_tick(const nexus::core::TickData& /*tick*/) {
+    // Zero-allocation hot path: no heap string formatting per tick
+    ++ticks_processed_;
 }
 
 } // namespace nexus::strategy

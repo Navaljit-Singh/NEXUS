@@ -21,6 +21,7 @@ nexus::core::InstrumentId MarketDataDecoder::register_instrument(const std::stri
     }
     const auto id = next_instrument_id_++;
     key_to_id_.emplace(instrument_key, id);
+    id_to_key_.emplace(id, instrument_key);
     return id;
 }
 
@@ -30,6 +31,14 @@ nexus::core::InstrumentId MarketDataDecoder::get_instrument_id(const std::string
         return it->second;
     }
     return 0;
+}
+
+std::string MarketDataDecoder::get_instrument_key(nexus::core::InstrumentId instrument_id) const {
+    auto it = id_to_key_.find(instrument_id);
+    if (it != id_to_key_.end()) {
+        return it->second;
+    }
+    return {};
 }
 
 int MarketDataDecoder::decode(const std::uint8_t* data, std::size_t length) {

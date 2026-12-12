@@ -1,6 +1,7 @@
 #include <nexus/market_data/websocket_client.hpp>
 #include <MarketDataFeed.pb.h>
 
+#include <nexus/core/http_client.hpp>
 #include <nexus/core/logger.hpp>
 #include <nexus/core/time.hpp>
 
@@ -11,6 +12,8 @@
 #include <boost/beast/ssl.hpp>
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
+#include <boost/property_tree/json_parser.hpp>
+#include <boost/property_tree/ptree.hpp>
 
 #include <chrono>
 #include <random>
@@ -78,19 +81,52 @@ void UpstoxWebSocketClient::network_thread_loop() {
 }
 
 void UpstoxWebSocketClient::connect_and_run() {
+    std::string ws_host = config_.host;
+    std::string ws_port = config_.port;
+    std::string ws_path = config_.path;
+
+    if (config_.use_authorize_endpoint && !config_.authorize_url.empty()) {
+        const auto auth_resp = nexus::core::HttpClient::request(
+            "GET",
+            config_.authorize_url,
+            {
+                {"Authorization", "Bearer " + config_.auth_token},
+                {"Accept", "application/json"},
+            });
+
+        if (!auth_resp.ok()) {
+            throw std::runtime_error(
+                "Upstox feed authorize failed (HTTP " + std::to_string(auth_resp.status_code) +
+                "): " + (auth_resp.error.empty() ? auth_resp.body : auth_resp.error));
+        }
+
+        std::istringstream iss(auth_resp.body);
+        boost::property_tree::ptree pt;
+        boost::property_tree::read_json(iss, pt);
+        const auto redirect_uri = pt.get<std::string>("data.authorizedRedirectUri", "");
+        const auto parsed = nexus::core::HttpClient::parse_url(redirect_uri);
+        if (!parsed.valid) {
+            throw std::runtime_error("Upstox authorize response missing valid authorizedRedirectUri");
+        }
+        ws_host = parsed.host;
+        ws_port = parsed.port;
+        ws_path = parsed.target;
+        NEXUS_LOG_INFO("UpstoxWebSocketClient authorized WSS host=", ws_host);
+    }
+
     net::io_context ioc;
     ssl::context ctx{ssl::context::tlsv12_client};
     ctx.set_default_verify_paths();
-    ctx.set_verify_mode(ssl::verify_none); // Upstox TLS endpoint
+    ctx.set_verify_mode(ssl::verify_peer);
 
     tcp::resolver resolver{ioc};
     websocket::stream<beast::ssl_stream<beast::tcp_stream>> ws{ioc, ctx};
 
-    auto const results = resolver.resolve(config_.host, config_.port);
+    auto const results = resolver.resolve(ws_host, ws_port);
     beast::get_lowest_layer(ws).connect(results);
 
-    // Set SNI Hostname (many hosts need this to handshake successfully)
-    if (!SSL_set_tlsext_host_name(ws.next_layer().native_handle(), config_.host.c_str())) {
+    // Set SNI Hostname (required for TLS virtual hosting)
+    if (!SSL_set_tlsext_host_name(ws.next_layer().native_handle(), ws_host.c_str())) {
         throw beast::system_error(
             beast::error_code(static_cast<int>(::ERR_get_error()), net::error::get_ssl_category()),
             "Failed to set SNI Hostname");
@@ -105,13 +141,13 @@ void UpstoxWebSocketClient::connect_and_run() {
         }
     }));
 
-    ws.handshake(config_.host, config_.path);
+    ws.handshake(ws_host, ws_path);
     connected_.store(true);
-    NEXUS_LOG_INFO("UpstoxWebSocketClient connected to wss://", config_.host, config_.path);
+    NEXUS_LOG_INFO("UpstoxWebSocketClient connected to wss://", ws_host, ws_path);
 
-    // Send subscription JSON
+    // Send Upstox v3 subscription JSON
     std::ostringstream json_sub;
-    json_sub << "{\"guid\":\"nexus_client_1\",\"method\":\"sub\",\"params\":{\"mode\":\""
+    json_sub << "{\"guid\":\"nexus_client_1\",\"method\":\"sub\",\"data\":{\"mode\":\""
              << config_.feed_mode << "\",\"instrumentKeys\":[";
     for (std::size_t i = 0; i < config_.subscriptions.size(); ++i) {
         if (i > 0) json_sub << ",";
@@ -151,9 +187,13 @@ void UpstoxWebSocketClient::mock_thread_loop() {
     std::uniform_real_distribution<double> price_dist{2500.0, 2520.0};
     std::uniform_int_distribution<int> qty_dist{10, 500};
 
-    std::string symbol = config_.subscriptions.empty() ? "NSE_EQ|INE002A01018" : config_.subscriptions[0];
-
+    std::size_t sub_idx = 0;
     while (running_.load()) {
+        const std::string& symbol = config_.subscriptions.empty()
+            ? std::string("NSE_EQ|INE002A01018")
+            : config_.subscriptions[sub_idx % config_.subscriptions.size()];
+        ++sub_idx;
+
         proto::FeedResponse response;
         response.set_type(proto::Type::live_feed);
         response.set_currentts(nexus::core::TimeUtil::epoch_ns() / 1000000ULL);

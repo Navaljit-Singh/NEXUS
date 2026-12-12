@@ -19,13 +19,18 @@ public:
         std::string auth_token,
         std::vector<std::string> subscriptions,
         std::function<void(const nexus::core::MarketEvent&)> on_event,
-        bool mock_mode = false);
+        bool mock_mode = false,
+        std::string feed_mode = "full",
+        std::string authorize_url = "https://api.upstox.com/v3/feed/market-data-feed/authorize");
 
     ~UpstoxFeedClient();
 
     void connect();
     void disconnect();
     [[nodiscard]] bool is_connected() const noexcept;
+
+    [[nodiscard]] nexus::core::InstrumentId get_instrument_id(const std::string& key) const;
+    [[nodiscard]] std::string get_instrument_key(nexus::core::InstrumentId id) const;
 
     [[nodiscard]] std::uint64_t messages_received() const noexcept;
     [[nodiscard]] std::uint64_t bytes_received() const noexcept;

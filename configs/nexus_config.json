@@ -14,8 +14,10 @@
     "api_secret": "YOUR_API_SECRET",
     "redirect_uri": "http://127.0.0.1:5000/callback",
     "auth_token": "",
+    "market_data_authorize_url": "https://api.upstox.com/v3/feed/market-data-feed/authorize",
     "market_data_ws_url": "wss://api.upstox.com/v2/feed/market-data-feed",
-    "order_api_base_url": "https://api.upstox.com/v2"
+    "order_api_base_url": "https://api-hft.upstox.com/v3",
+    "algo_name": ""
   },
   "market_data": {
     "feed_mode": "full",
@@ -38,7 +40,8 @@
     "kill_switch_enabled": false
   },
   "storage": {
-    "parquet_directory": "./data/market_data",
+    "parquet_directory": "./data",
+    "batch_size": 1000,
     "postgres": {
       "host": "localhost",
       "port": 5432,

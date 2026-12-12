@@ -25,6 +25,7 @@ public:
     // Register or get mapped InstrumentId for a symbol string (e.g. "NSE_EQ|INE002A01018")
     nexus::core::InstrumentId register_instrument(const std::string& instrument_key);
     [[nodiscard]] nexus::core::InstrumentId get_instrument_id(const std::string& instrument_key) const;
+    [[nodiscard]] std::string get_instrument_key(nexus::core::InstrumentId instrument_id) const;
 
     /**
      * @brief Decode binary Protobuf payload received from Upstox WebSocket feed.
@@ -47,6 +48,7 @@ private:
 
     // Instrument key string to internal integer ID lookup table
     std::unordered_map<std::string, nexus::core::InstrumentId> key_to_id_;
+    std::unordered_map<nexus::core::InstrumentId, std::string> id_to_key_;
     std::unordered_map<nexus::core::InstrumentId, nexus::core::TimestampNs> last_ltt_map_;
     nexus::core::InstrumentId next_instrument_id_{1};
 

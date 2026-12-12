@@ -20,9 +20,19 @@ bool Order::is_terminal() const noexcept {
 // OrderManager
 // ---------------------------------------------------------------------------
 
-OrderManager::OrderManager(nexus::risk::RiskManager& risk_mgr, OnOrderUpdate on_update)
+OrderManager::OrderManager(nexus::risk::RiskManager& risk_mgr,
+                           OnOrderUpdate on_update,
+                           ExecutionHandler exec_handler)
     : risk_mgr_(risk_mgr)
-    , on_update_cb_(std::move(on_update)) {}
+    , on_update_cb_(std::move(on_update))
+    , exec_handler_(std::move(exec_handler)) {
+    orders_.reserve(4096);
+}
+
+void OrderManager::set_execution_handler(ExecutionHandler handler) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    exec_handler_ = std::move(handler);
+}
 
 nexus::core::OrderId OrderManager::submit_order(nexus::core::InstrumentId instrument_id,
                                                  nexus::core::Side         side,
@@ -49,6 +59,7 @@ nexus::core::OrderId OrderManager::submit_order(nexus::core::InstrumentId instru
     order.limit_price   = price;
     order.status        = nexus::core::OrderStatus::PendingNew;
     order.created_ts    = nexus::core::TimeUtil::epoch_ns();
+    order.client_order_id = "nx_" + std::to_string(oid);
 
     {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -59,14 +70,34 @@ nexus::core::OrderId OrderManager::submit_order(nexus::core::InstrumentId instru
     risk_mgr_.on_order_opened();
 
     // Transition to New and fire callback
+    Order order_snapshot;
+    ExecutionHandler handler_copy;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         auto& o  = orders_.at(oid);
         o.status = nexus::core::OrderStatus::New;
-        on_update_cb_(o);
+        order_snapshot = o;
+        handler_copy   = exec_handler_;
+    }
+
+    if (on_update_cb_) {
+        on_update_cb_(order_snapshot);
+    }
+    if (handler_copy) {
+        handler_copy(order_snapshot, *this);
     }
 
     return oid;
+}
+
+void OrderManager::set_exchange_order_id(nexus::core::OrderId order_id,
+                                         std::string exchange_order_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    auto it = orders_.find(order_id);
+    if (it != orders_.end()) {
+        it->second.exchange_order_id = std::move(exchange_order_id);
+        it->second.updated_ts        = nexus::core::TimeUtil::epoch_ns();
+    }
 }
 
 bool OrderManager::cancel_order(nexus::core::OrderId order_id) {

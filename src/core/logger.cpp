@@ -37,11 +37,12 @@ void Logger::shutdown() {
 void Logger::log(LogLevel level, std::string_view msg) noexcept {
     if (level < min_level_) return;
     LogEntry entry{TimeUtil::epoch_ns(), level, msg};
+    std::lock_guard<std::mutex> lock(push_mutex_);
     (void)queue_->push(entry);
 }
 
 void Logger::worker_loop() {
-    while (running_) {
+    while (running_ || !queue_->empty()) {
         LogEntry e;
         if (queue_->pop(e)) {
             char ts_buf[64]{};

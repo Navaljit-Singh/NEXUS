@@ -91,6 +91,8 @@ include_directories(
 
 # Source files grouped by subsystem
 set(NEXUS_CORE_SOURCES
+    src/core/config.cpp
+    src/core/http_client.cpp
     src/core/logger.cpp)
 
 set(NEXUS_MARKET_DATA_SOURCES
@@ -106,7 +108,8 @@ set(NEXUS_RISK_SOURCES
     src/risk/risk_manager.cpp)
 
 set(NEXUS_OMS_SOURCES
-    src/oms/order_manager.cpp)
+    src/oms/order_manager.cpp
+    src/oms/upstox_order_client.cpp)
 
 set(NEXUS_STRATEGY_SOURCES
     src/strategy/strategy_base.cpp
@@ -158,6 +161,8 @@ set(TEST_TARGETS
     test_indicators
     test_protobuf_decoder
     test_parquet_writer
+    test_config
+    test_upstox_oms
 )
 
 foreach(test_name ${TEST_TARGETS})

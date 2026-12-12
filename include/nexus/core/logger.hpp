@@ -11,6 +11,7 @@
 #include <iostream>
 #include <sstream>
 #include <memory>
+#include <mutex>
 
 namespace nexus::core {
 
@@ -78,6 +79,7 @@ private:
     std::atomic<bool> running_{false};
     std::thread worker_thread_;
     std::ofstream file_stream_;
+    std::mutex push_mutex_;
     LogLevel min_level_{LogLevel::DEBUG};
     bool echo_console_{true};
 };

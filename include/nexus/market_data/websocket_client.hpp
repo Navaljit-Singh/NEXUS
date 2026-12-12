@@ -13,6 +13,8 @@
 namespace nexus::market_data {
 
 struct WebSocketConfig {
+    std::string authorize_url{"https://api.upstox.com/v3/feed/market-data-feed/authorize"};
+    bool use_authorize_endpoint{true};
     std::string host{"api.upstox.com"};
     std::string port{"443"};
     std::string path{"/v2/feed/market-data-feed"};
