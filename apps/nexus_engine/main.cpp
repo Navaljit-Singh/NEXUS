@@ -14,6 +14,7 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <filesystem>
 
 // ---------------------------------------------------------------------------
 // Global run flag and signal handler
@@ -33,6 +34,8 @@ int main() {
     std::signal(SIGTERM, signal_handler);
 
     // a. Init Logger
+    std::error_code log_ec;
+    std::filesystem::create_directories("logs", log_ec);
     nexus::core::Logger::instance().init("logs/nexus.log");
 
     nexus::core::Logger::instance().log(nexus::core::LogLevel::INFO,
@@ -119,6 +122,7 @@ int main() {
 
     // k. Disconnect feed and flush storage
     feed_client.disconnect();
+    bar_agg.flush();
     parquet_writer.close();
 
     // k. Shutdown logger

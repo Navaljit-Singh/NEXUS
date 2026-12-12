@@ -34,8 +34,47 @@ if(Arrow_FOUND AND Parquet_FOUND)
     add_compile_definitions(NEXUS_HAS_PARQUET=1)
     set(PARQUET_LIBRARIES Parquet::parquet_shared Arrow::arrow_shared)
 else()
-    message(STATUS "Apache Arrow/Parquet not found: ParquetWriter building with fallback writer")
-    set(PARQUET_LIBRARIES "")
+    # Fallback: check for Apache Arrow / Parquet C++ SDK bundled with pyarrow in the Python venv
+    file(GLOB _PYARROW_DIRS
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/nexus_research/venv/lib/python*/site-packages/pyarrow"
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/.venv/lib/python*/site-packages/pyarrow"
+    )
+    set(_PYARROW_FOUND FALSE)
+    foreach(_dir IN LISTS _PYARROW_DIRS)
+        if(EXISTS "${_dir}/include/arrow/api.h" AND EXISTS "${_dir}/include/parquet/arrow/writer.h")
+            file(GLOB _ARROW_LIBS "${_dir}/libarrow.so*")
+            file(GLOB _PARQUET_LIBS "${_dir}/libparquet.so*")
+            if(_ARROW_LIBS AND _PARQUET_LIBS)
+                list(GET _ARROW_LIBS 0 _ARROW_LIB)
+                list(GET _PARQUET_LIBS 0 _PARQUET_LIB)
+
+                add_library(nexus_arrow SHARED IMPORTED)
+                set_target_properties(nexus_arrow PROPERTIES
+                    IMPORTED_LOCATION "${_ARROW_LIB}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${_dir}/include"
+                )
+
+                add_library(nexus_parquet SHARED IMPORTED)
+                set_target_properties(nexus_parquet PROPERTIES
+                    IMPORTED_LOCATION "${_PARQUET_LIB}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${_dir}/include"
+                    INTERFACE_LINK_LIBRARIES nexus_arrow
+                )
+
+                set(CMAKE_BUILD_RPATH "${_dir}")
+                add_compile_definitions(NEXUS_HAS_PARQUET=1)
+                set(PARQUET_LIBRARIES nexus_parquet nexus_arrow)
+                set(_PYARROW_FOUND TRUE)
+                message(STATUS "Using bundled pyarrow C++ libraries from ${_dir}")
+                break()
+            endif()
+        endif()
+    endforeach()
+
+    if(NOT _PYARROW_FOUND)
+        message(STATUS "Apache Arrow/Parquet not found: ParquetWriter building with fallback writer")
+        set(PARQUET_LIBRARIES "")
+    endif()
 endif()
 
 # Protobuf code generation

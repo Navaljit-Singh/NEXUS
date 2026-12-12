@@ -22,12 +22,13 @@ sudo apt-get install -y \
     libboost-all-dev \
     libprotobuf-dev \
     protobuf-compiler \
-    libarrow-dev \
-    libparquet-dev \
     libpqxx-dev \
     postgresql-client \
     python3-pip \
     python3-venv
+
+# Optional system Arrow/Parquet packages (CMake also falls back to pyarrow in venv)
+sudo apt-get install -y libarrow-dev libparquet-dev || true
 
 echo "=== Installing Python research dependencies ==="
 

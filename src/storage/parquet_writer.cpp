@@ -11,10 +11,75 @@
 #if defined(NEXUS_HAS_PARQUET)
 #include <arrow/api.h>
 #include <arrow/io/api.h>
+#include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 #endif
 
 namespace nexus::storage {
+
+#if defined(NEXUS_HAS_PARQUET)
+namespace {
+
+bool write_parquet_table(const std::string& filepath,
+                         const std::shared_ptr<arrow::Table>& new_table) {
+    std::shared_ptr<arrow::Table> table_to_write = new_table;
+
+    std::error_code ec;
+    if (std::filesystem::exists(filepath, ec) &&
+        std::filesystem::file_size(filepath, ec) > 0) {
+        auto infile_result = arrow::io::ReadableFile::Open(filepath);
+        if (infile_result.ok()) {
+            auto reader_result = parquet::arrow::OpenFile(*infile_result, arrow::default_memory_pool());
+            if (reader_result.ok()) {
+                auto existing_result = (*reader_result)->ReadTable();
+                if (existing_result.ok()) {
+                    auto concat_result = arrow::ConcatenateTables({*existing_result, new_table});
+                    if (concat_result.ok()) {
+                        table_to_write = *concat_result;
+                    } else {
+                        NEXUS_LOG_WARN("ParquetWriter: failed to concatenate existing table in ",
+                                       filepath, ": ", concat_result.status().ToString());
+                    }
+                } else {
+                    NEXUS_LOG_WARN("ParquetWriter: failed to read existing table in ",
+                                   filepath, ": ", existing_result.status().ToString());
+                }
+            }
+            (void)(*infile_result)->Close();
+        }
+    }
+
+    const std::string tmp_path = filepath + ".tmp";
+    auto outfile_result = arrow::io::FileOutputStream::Open(tmp_path);
+    if (!outfile_result.ok()) {
+        NEXUS_LOG_ERROR("ParquetWriter: failed to open ", tmp_path,
+                        " for writing: ", outfile_result.status().ToString());
+        return false;
+    }
+
+    auto outfile = *outfile_result;
+    auto write_status = parquet::arrow::WriteTable(
+        *table_to_write, arrow::default_memory_pool(), outfile, 4096);
+    auto close_status = outfile->Close();
+
+    if (!write_status.ok() || !close_status.ok()) {
+        NEXUS_LOG_ERROR("ParquetWriter: failed to write Parquet table to ", filepath,
+                        ": ", (!write_status.ok() ? write_status.ToString() : close_status.ToString()));
+        std::filesystem::remove(tmp_path, ec);
+        return false;
+    }
+
+    std::filesystem::rename(tmp_path, filepath, ec);
+    if (ec) {
+        NEXUS_LOG_ERROR("ParquetWriter: failed to rename ", tmp_path, " to ", filepath, ": ", ec.message());
+        std::filesystem::remove(tmp_path, ec);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+#endif
 
 ParquetWriter::ParquetWriter(ParquetWriterConfig config)
     : config_(std::move(config)) {
@@ -181,23 +246,21 @@ void ParquetWriter::flush_ticks_unlocked() {
         (void)ask_qty_builder.Finish(&arr); arrays.push_back(arr);
 
         auto table = arrow::Table::Make(schema, arrays);
-        auto outfile_result = arrow::io::FileOutputStream::Open(filepath);
-        if (outfile_result.ok()) {
-            auto outfile = *outfile_result;
-            (void)parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), outfile, 4096);
-        } else {
-            NEXUS_LOG_ERROR("ParquetWriter: failed to open ", filepath, " for writing");
-        }
+        const bool ok = write_parquet_table(filepath, table);
 #else
         // Fallback file writer
+        bool ok = false;
         std::ofstream out(filepath, std::ios::binary | std::ios::app);
         if (out.is_open()) {
             for (const auto& t : ticks) {
                 out.write(reinterpret_cast<const char*>(&t), sizeof(t));
             }
+            ok = static_cast<bool>(out);
         }
 #endif
-        total_ticks_written_ += ticks.size();
+        if (ok) {
+            total_ticks_written_ += ticks.size();
+        }
     }
 
     tick_buffer_.clear();
@@ -274,22 +337,20 @@ void ParquetWriter::flush_bars_unlocked() {
         (void)vol_builder.Finish(&arr); arrays.push_back(arr);
 
         auto table = arrow::Table::Make(schema, arrays);
-        auto outfile_result = arrow::io::FileOutputStream::Open(filepath);
-        if (outfile_result.ok()) {
-            auto outfile = *outfile_result;
-            (void)parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), outfile, 4096);
-        } else {
-            NEXUS_LOG_ERROR("ParquetWriter: failed to open ", filepath, " for writing");
-        }
+        const bool ok = write_parquet_table(filepath, table);
 #else
+        bool ok = false;
         std::ofstream out(filepath, std::ios::binary | std::ios::app);
         if (out.is_open()) {
             for (const auto& b : bars) {
                 out.write(reinterpret_cast<const char*>(&b), sizeof(b));
             }
+            ok = static_cast<bool>(out);
         }
 #endif
-        total_bars_written_ += bars.size();
+        if (ok) {
+            total_bars_written_ += bars.size();
+        }
     }
 
     bar_buffer_.clear();

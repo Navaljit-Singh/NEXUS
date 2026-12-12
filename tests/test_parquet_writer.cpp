@@ -4,6 +4,8 @@
 
 #include <iostream>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <cstdlib>
 #include <cmath>
 
@@ -57,6 +59,31 @@ static void test_tick_writing_and_flush() {
         // Check file was generated
         const auto expected_file = std::filesystem::path(test_dir) / "ticks_1_2023-11-14.parquet";
         NEXUS_CHECK(std::filesystem::exists(expected_file));
+
+#if defined(NEXUS_HAS_PARQUET)
+        // Verify Parquet magic header and footer ("PAR1")
+        std::ifstream in(expected_file, std::ios::binary);
+        NEXUS_CHECK(in.is_open());
+        char magic[4]{};
+        in.read(magic, 4);
+        NEXUS_CHECK(std::string(magic, 4) == "PAR1");
+        in.seekg(-4, std::ios::end);
+        in.read(magic, 4);
+        NEXUS_CHECK(std::string(magic, 4) == "PAR1");
+#endif
+
+        // Second flush on same date/instrument should append without losing earlier rows
+        for (std::uint32_t i = 4; i <= 5; ++i) {
+            nexus::core::TickData tick{};
+            tick.instrument_id = 1;
+            tick.exchange_ts = 1700000000ULL * 1000000000ULL + i;
+            tick.recv_ts = tick.exchange_ts;
+            tick.ltp = nexus::core::Price::from_double(2500.0 + i);
+            tick.volume = 100 * i;
+            writer.write_event(nexus::core::MarketEvent{tick});
+        }
+        writer.flush();
+        NEXUS_CHECK(writer.total_ticks_written() == 5);
     }
 
     std::filesystem::remove_all(test_dir, ec);
