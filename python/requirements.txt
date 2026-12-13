@@ -11,3 +11,4 @@ psycopg2-binary>=2.9.0
 sqlalchemy>=2.0.0
 ta-lib-python>=0.4.28
 pytest>=7.4.0
+yfinance>=0.2.40

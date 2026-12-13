@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Short paper smoke run (25 seconds). For a real session, follow docs/BUILD_AND_RUN.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ! -s .upstox_token ]]; then

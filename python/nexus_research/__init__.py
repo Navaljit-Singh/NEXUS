@@ -1,1 +1,1 @@
-"""NEXUS Python Research Bridge — data loading, backtesting utilities."""
+"""NEXUS Python research bridge: data loading, backtests, and the stock screen."""

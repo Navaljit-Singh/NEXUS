@@ -43,12 +43,13 @@ cmake --build --preset release
 
 That binary is `build/release/nexus_engine`. The commands below use the debug binary. Swap the path if you built release.
 
-Run the tests:
+Run the tests from the repository root:
 
 ```bash
-cd /mnt/d/NEXUS/build/debug
-ctest --output-on-failure
+ctest --preset debug --output-on-failure
 ```
+
+Use `ctest --preset release` after a release build. Each test is its own binary: `test_spsc_queue`, `test_order_book`, `test_risk_manager`, `test_indicators`, `test_protobuf_decoder`, `test_parquet_writer`, `test_config`, `test_upstox_oms`, and `test_vwap_strategy`.
 
 ## Start in simulation
 
@@ -119,6 +120,16 @@ python scripts\day_report.py --date 2026-12-14
 ```
 
 That writes `reports\2026-12-14.html`. Open it in a browser. It lists every subscribed symbol, the last P&L line from `logs\nexus.log`, and an after-cost VWAP result for each bar file under `data\`. Omit `--date` to use today's IST date.
+
+## Stock screen
+
+This is a separate research report. It does not start the engine and it does not place orders. From Windows, with the Python packages in `python/requirements.txt` installed:
+
+```powershell
+python scripts\screen_stocks.py
+```
+
+That downloads about two years of daily prices, published fundamentals, and recent headlines for the liquid NSE list in `python/nexus_research/universe.py`, then writes `reports\screen-YYYY-MM-DD.html`. The top row is the highest research score in that list. The score mixes trend, the path of the price, published growth and profitability, and headline tone. The report also checks what a price-only ranking from about six months earlier earned afterward, against the rest of the list and the Nifty. It is not a promise of the best future return.
 
 ## Stop
 

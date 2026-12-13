@@ -1,226 +1,124 @@
-# NEXUS — C++20 Algorithmic Trading Engine
+# NEXUS
 
-`[C++20]` `[CMake]` `[Ubuntu 24.04]` `[License: MIT]`
+C++20 trading engine for NSE cash through Upstox, plus a Python research layer. The engine is built on Ubuntu, including WSL. Reports and the stock screen run from Windows or from that same Python environment.
 
----
+## What it does
 
-## Overview
+The engine reads `configs/nexus_config.json`, subscribes to Upstox instrument keys, builds bars, and runs one strategy. The default strategy is `vwap_session`: it records the 09:15–09:30 IST opening range, then trades a break from session VWAP until 15:10 IST. `ema_cross` is the other built-in strategy.
 
-NEXUS is a high-performance, low-latency algorithmic trading engine written in C++20, purpose-built for Indian equity and derivatives markets (NSE/BSE via Upstox). It features a lock-free event bus, an SPSC-queue-backed logger, a price-level order book, and a modular strategy framework — all designed to minimise GC pauses and syscall overhead. A companion Python research layer (polars + pandas + Jupyter) enables rapid strategy prototyping and backtesting against the same Parquet data files the C++ engine writes. The system targets sub-100 µs end-to-end latency from market feed ingestion through order dispatch.
+| Mode | Market data | Orders |
+|------|-------------|--------|
+| `simulation` | Built-in mock feed | Fills inside the process |
+| `paper` | Live Upstox feed | Fills inside the process |
+| `live` | Live Upstox feed | Real Upstox cash MIS orders |
 
----
+`paper` is the mode to use until a strategy has been checked on recorded data. `live` sends real orders.
 
-## Architecture
+Python code under `python/nexus_research` loads the Parquet bars the engine writes, replays the VWAP rules with equity intraday costs, and can rank a fixed list of liquid NSE names. That ranking is a research report. It does not place orders, and a high score is not a promise of the best future return.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        NEXUS Engine                             │
-│                                                                 │
-│  ┌─────────────┐    MarketEvent    ┌──────────────────────────┐ │
-│  │ UpstoxFeed  │ ──────────────▶  │     Event Bus (SPSC)     │ │
-│  │  (WS/Proto) │                  └───────────┬──────────────┘ │
-│  └─────────────┘                              │                 │
-│                              ┌────────────────▼──────────────┐ │
-│                              │         OrderBook              │ │
-│                              │  (5-level bid/ask ladder)     │ │
-│                              └────────────────┬──────────────┘ │
-│                                               │                 │
-│                              ┌────────────────▼──────────────┐ │
-│                              │      Strategy Engine           │ │
-│                              │   (EMA, VWAP, custom …)       │ │
-│                              └────────────────┬──────────────┘ │
-│                                               │                 │
-│  ┌─────────────┐             ┌────────────────▼──────────────┐ │
-│  │  Logger     │◀────────── │      Order Manager             │ │
-│  │ (SPSC queue)│             │   (risk checks → Upstox API)  │ │
-│  └─────────────┘             └───────────────────────────────┘ │
-│                                                                 │
-│  Parquet Writer ──▶ d:\NEXUS\data\  ◀── Python Research Layer  │
-└─────────────────────────────────────────────────────────────────┘
-```
+Full command sequences are in [docs/BUILD_AND_RUN.md](docs/BUILD_AND_RUN.md).
 
----
-
-## Repository Layout
+## Layout
 
 ```
 NEXUS/
-├── CMakeLists.txt              # Top-level CMake project
-├── CMakePresets.json           # debug / release / asan presets
-├── README.md
-├── configs/
-│   └── nexus_config.json       # Runtime configuration
-├── include/
-│   └── nexus/
-│       ├── core/
-│       │   ├── types.hpp       # Fundamental type aliases
-│       │   ├── time.hpp        # TimeUtil, epoch_ns()
-│       │   ├── logger.hpp      # Async SPSC logger
-│       │   ├── event.hpp       # TickData, BarData, BookUpdate, MarketEvent
-│       │   └── spsc_queue.hpp  # Lock-free SPSC ring buffer
-│       ├── market_data/
-│       │   └── upstox_feed.hpp # WebSocket feed client
-│       ├── order_book/
-│       │   ├── level.hpp       # PriceLevel
-│       │   └── order_book.hpp  # 5-level order book
-│       ├── strategy/
-│       │   ├── strategy_base.hpp
-│       │   └── ema_strategy.hpp
-│       └── storage/
-│           └── parquet_writer.hpp
+├── apps/nexus_engine/main.cpp     # Process entry
+├── CMakeLists.txt
+├── CMakePresets.json              # debug and release
+├── configs/nexus_config.example.json
+├── docs/BUILD_AND_RUN.md
+├── include/nexus/                 # core, market data, book, strategy, OMS, risk
 ├── src/
-│   ├── core/
-│   │   └── logger.cpp
-│   ├── market_data/
-│   │   └── upstox_feed.cpp
-│   ├── order_book/
-│   │   └── order_book.cpp
-│   ├── strategy/
-│   │   └── ema_strategy.cpp
-│   ├── storage/
-│   │   └── parquet_writer.cpp
-│   └── main.cpp
-├── tests/
-│   ├── test_order_book.cpp
-│   ├── test_logger.cpp
-│   └── test_metrics.cpp
-├── python/
-│   ├── requirements.txt
-│   └── nexus_research/
-│       ├── __init__.py
-│       ├── data_loader.py      # ParquetDataLoader (polars)
-│       ├── backtest.py         # SimpleBacktester + EMA crossover
-│       └── metrics.py          # Sharpe, Sortino, Calmar, max drawdown
-├── scripts/
-│   └── setup_wsl.sh            # WSL bootstrap script
-└── data/                       # Parquet tick/bar files (gitignored)
+├── proto/MarketDataFeed.proto
+├── tests/                         # One CTest binary per file
+├── python/nexus_research/         # Bars, backtest, costs, metrics, stock screen
+├── python/tests/
+├── scripts/                       # WSL setup, token renew, day report, stock screen
+├── reports/                       # HTML day reports and stock screens
+├── data/                          # Parquet output, gitignored
+└── logs/                          # gitignored
 ```
 
----
+`configs/nexus_config.json` is gitignored. Copy the example file and put the Upstox API key and secret only in the local copy.
 
-## Prerequisites
+## Build
 
-Ubuntu 24.04 (WSL or native). Install all dependencies in one command:
+From WSL, after `bash scripts/setup_wsl.sh`:
 
 ```bash
-sudo apt-get install -y \
-    build-essential cmake ninja-build git \
-    clang clang-format clang-tidy \
-    libssl-dev libboost-all-dev \
-    libprotobuf-dev protobuf-compiler \
-    libarrow-dev libparquet-dev \
-    libpqxx-dev postgresql-client \
-    python3-pip python3-venv
+cd /mnt/d/NEXUS
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug --output-on-failure
 ```
 
-Or run the provided bootstrap script (see **Setup**).
-
----
-
-## Setup
+`debug` is the build to use while testing. It compiles with address and undefined-behavior sanitizers. The binary is `build/debug/nexus_engine`.
 
 ```bash
-bash /mnt/d/NEXUS/scripts/setup_wsl.sh
-```
-
-This installs system packages and creates a Python virtual environment at `python/.venv`.
-
----
-
-## Build Instructions
-
-```bash
-# Configure (release build with -O3 and LTO)
 cmake --preset release
-
-# Compile
 cmake --build --preset release
-
-# Optional: address-sanitiser build
-cmake --preset asan && cmake --build --preset asan
-```
-
-Build artefacts land in `build/release/` and `build/asan/` respectively.
-
----
-
-## Running
-
-```bash
-./build/release/nexus_engine --config configs/nexus_config.json
-```
-
-Pass `--help` for a full list of CLI options.
-
----
-
-## Testing
-
-```bash
-./build/release/nexus_tests
-# or via CTest
 ctest --preset release --output-on-failure
 ```
 
----
+`release` is the optimized build. The binary is `build/release/nexus_engine`. There is no separate sanitizer preset.
+
+CTest targets: `test_spsc_queue`, `test_order_book`, `test_risk_manager`, `test_indicators`, `test_protobuf_decoder`, `test_parquet_writer`, `test_config`, `test_upstox_oms`, `test_vwap_strategy`.
+
+## Run
+
+```bash
+cd /mnt/d/NEXUS
+./build/debug/nexus_engine --config configs/nexus_config.json --env simulation
+```
+
+```bash
+export UPSTOX_ACCESS_TOKEN=$(cat .upstox_token)
+./build/debug/nexus_engine --config configs/nexus_config.json --env paper
+```
+
+`--env` accepts `simulation` (or anything other than `paper` and `live`), `paper`, and `live`. `--help` prints the flags. Renew the Upstox token from Windows with `python scripts/renew_upstox_token.py` before the cash session. Tokens expire at 3:30 AM.
 
 ## Configuration
 
-Edit `configs/nexus_config.json` to set:
+These are the keys the loader reads.
 
-| Key | Description |
-|-----|-------------|
-| `auth_token` | Upstox OAuth2 access token |
-| `instruments` | List of instrument keys to subscribe |
-| `log_level` | `DEBUG` / `INFO` / `WARN` / `ERROR` |
-| `data_dir` | Directory for Parquet output |
-| `risk.max_order_value_inr` | Per-order value cap (INR) |
-| `risk.max_daily_loss_inr` | Daily loss that trips the kill switch (INR) |
-| `strategy.name` | `vwap_session` (default) or `ema_cross` |
-| `strategy.session_open` / `flatten_time` | IST session window for the VWAP strategy |
-| `upstox.order_poll_interval_ms` | Live order-status poll interval |
+| Key | Role |
+|-----|------|
+| `system.environment` | `simulation`, `paper`, or `live` |
+| `upstox.api_key`, `upstox.api_secret` | OAuth client. Local file only |
+| `upstox.auth_token` | Leave empty. The process reads `UPSTOX_ACCESS_TOKEN` |
+| `upstox.order_poll_interval_ms` | How often live orders are polled |
+| `market_data.subscriptions` | Upstox instrument keys, in id order |
+| `market_data.synthetic_bar_interval_seconds` | Bar size in seconds |
+| `strategy.name` | `vwap_session` or `ema_cross` |
+| `strategy.order_quantity` | Shares per signal |
+| `strategy.session_open`, `strategy.flatten_time` | IST session bounds |
+| `risk.max_daily_loss_inr` | Daily loss that trips the kill switch |
+| `storage.parquet_directory` | Where bars are written |
+| `logging.level`, `logging.log_file` | Log level and path |
 
----
+## Python research
 
-## Python Research
+From the repository root, with the packages in `python/requirements.txt` installed:
 
-```bash
-cd python
-source .venv/bin/activate
-jupyter lab
+```powershell
+python python\tests\test_vwap_backtest.py
+python python\tests\test_screener.py
+python scripts\day_report.py
+python scripts\screen_stocks.py
 ```
 
-Key modules:
+| Module | Role |
+|--------|------|
+| `data_loader.py` | Read Parquet bars written by the engine |
+| `backtest.py` | EMA crossover and session-VWAP replay |
+| `costs.py` | NSE cash intraday charges |
+| `metrics.py` | Sharpe, Sortino, Calmar, max drawdown |
+| `screener.py` | Rank the universe from trend, history, published fundamentals, and headline tone |
+| `universe.py` | The liquid NSE list that screen uses |
 
-| Module | Purpose |
-|--------|---------|
-| `nexus_research.data_loader.ParquetDataLoader` | Load tick/bar Parquet files |
-| `nexus_research.backtest.SimpleBacktester` | EMA crossover event-driven backtest |
-| `nexus_research.metrics` | Sharpe, Sortino, Calmar, max drawdown |
-
----
-
-## 20-Week Roadmap
-
-| Phase | Weeks | Focus | Key Deliverables |
-|-------|-------|-------|-----------------|
-| 1 | 1–2 | Foundation | CMake presets, SPSC queue, logger, type aliases, CI skeleton |
-| 2 | 3–4 | Market Data | Upstox WebSocket feed, Protobuf decode, Parquet writer |
-| 3 | 5–6 | Order Book | 5-level price-ladder, BBO tracking, unit tests |
-| 4 | 7–8 | Strategy Framework | `StrategyBase` interface, EMA crossover strategy, signal bus |
-| 5 | 9–10 | Order Management | Paper-trade order manager, risk checks, fill simulation |
-| 6 | 11–13 | Python Research | `ParquetDataLoader`, `SimpleBacktester`, metrics library, Jupyter notebooks |
-| 7 | 14–17 | Live Integration | Upstox order placement API, live P&L tracking, alerting |
-| 8 | 18–20 | Hardening | Latency benchmarks, ASAN/TSAN clean, config hot-reload, production runbook |
-
----
-
-## Contributing
-
-Pull requests are welcome. Please run `clang-format` and `clang-tidy` before submitting, and ensure all tests pass with both the `release` and `asan` presets.
-
----
+`scripts/day_report.py` writes `reports/YYYY-MM-DD.html` for one engine session. `scripts/screen_stocks.py` writes `reports/screen-YYYY-MM-DD.html`. The screen's top row is the highest score that day. The same report checks what a price-only ranking from about six months earlier returned afterward, next to the rest of the list and the Nifty. That check can show the higher scores earned less. It is one window, not a forecast.
 
 ## License
 
-MIT © 2024 NEXUS Contributors
+MIT. Copyright 2024 NEXUS contributors.

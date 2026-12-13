@@ -43,4 +43,5 @@ cd /mnt/d/NEXUS/python \
     && pip install --upgrade pip \
     && pip install -r requirements.txt
 
-echo "=== Setup complete. Build with: cd /mnt/d/NEXUS && cmake --preset release && cmake --build --preset release ==="
+echo "=== Setup complete. From /mnt/d/NEXUS: cmake --preset debug && cmake --build --preset debug && ctest --preset debug --output-on-failure ==="
+echo "=== Runbook: docs/BUILD_AND_RUN.md ==="

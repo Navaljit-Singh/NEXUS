@@ -4,7 +4,7 @@
     python scripts/day_report.py
     python scripts/day_report.py --date 2026-12-14
 
-The report is saved to reports/YYYY-MM-DD.md. Instrument ids follow the
+The report is saved to reports/YYYY-MM-DD.html. Instrument ids follow the
 order of market_data.subscriptions, which is how the engine assigns them.
 """
 
