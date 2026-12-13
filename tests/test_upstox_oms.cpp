@@ -95,10 +95,80 @@ static void test_oms_paper_execution_handler() {
     std::cout << "[PASS] test_oms_paper_execution_handler\n";
 }
 
+static void test_order_details_and_fill_delta() {
+    const auto details = nexus::oms::UpstoxOrderClient::parse_order_details(
+        200,
+        R"({"status":"success","data":{"status":"complete","filled_quantity":10,"average_price":100.5,"status_message":""}})");
+    NEXUS_CHECK(details.success);
+    NEXUS_CHECK(details.status == "complete");
+    NEXUS_CHECK(details.filled_quantity == 10);
+    NEXUS_CHECK(details.average_price.to_double() > 100.49 && details.average_price.to_double() < 100.51);
+
+    const auto rejected = nexus::oms::UpstoxOrderClient::parse_order_details(
+        401, R"({"status":"error","errors":[{"message":"Invalid token"}]})");
+    NEXUS_CHECK(!rejected.success);
+    NEXUS_CHECK(rejected.message == "Invalid token");
+
+    nexus::risk::RiskLimits limits{};
+    nexus::risk::RiskManager risk{limits};
+    nexus::oms::OrderManager oms{risk, [](const nexus::oms::Order&) {}};
+
+    const auto id = oms.submit_order(
+        7,
+        nexus::core::Side::Buy,
+        nexus::core::OrderType::Limit,
+        nexus::core::Price::from_double(100.0),
+        10,
+        nexus::core::Price::from_double(100.0));
+    NEXUS_CHECK(id != 0);
+    oms.set_exchange_order_id(id, "EX123");
+
+    nexus::oms::ExchangeOrderUpdate partial{};
+    partial.success = true;
+    partial.status = "open";
+    partial.filled_quantity = 4;
+    partial.average_price = nexus::core::Price::from_double(100.5);
+    oms.apply_exchange_update(id, partial);
+    NEXUS_CHECK(oms.find_order(id)->status == nexus::core::OrderStatus::PartiallyFilled);
+    NEXUS_CHECK(oms.position_manager().net_qty(7) == 4);
+
+    nexus::oms::ExchangeOrderUpdate full{};
+    full.success = true;
+    full.status = "complete";
+    full.filled_quantity = 10;
+    full.average_price = nexus::core::Price::from_double(100.4);
+    oms.apply_exchange_update(id, full);
+    NEXUS_CHECK(oms.find_order(id)->status == nexus::core::OrderStatus::Filled);
+    NEXUS_CHECK(oms.position_manager().net_qty(7) == 10);
+    NEXUS_CHECK(oms.working_orders().empty());
+
+    const auto cancel_id = oms.submit_order(
+        8,
+        nexus::core::Side::Buy,
+        nexus::core::OrderType::Limit,
+        nexus::core::Price::from_double(50.0),
+        2,
+        nexus::core::Price::from_double(50.0));
+    nexus::oms::ExchangeOrderUpdate still_open{};
+    still_open.success = true;
+    still_open.status = "not cancelled";
+    oms.apply_exchange_update(cancel_id, still_open);
+    NEXUS_CHECK(oms.find_order(cancel_id)->status == nexus::core::OrderStatus::New);
+
+    nexus::oms::ExchangeOrderUpdate cancelled{};
+    cancelled.success = true;
+    cancelled.status = "cancelled";
+    oms.apply_exchange_update(cancel_id, cancelled);
+    NEXUS_CHECK(oms.find_order(cancel_id)->status == nexus::core::OrderStatus::Cancelled);
+
+    std::cout << "[PASS] test_order_details_and_fill_delta\n";
+}
+
 int main() {
     test_url_parsing();
     test_upstox_order_json_and_response();
     test_oms_paper_execution_handler();
+    test_order_details_and_fill_delta();
     std::cout << "All test_upstox_oms tests passed.\n";
     return 0;
 }

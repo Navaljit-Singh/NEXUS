@@ -30,4 +30,13 @@ struct Order {
     [[nodiscard]] bool is_terminal() const noexcept;
 };
 
+// Snapshot returned by an exchange order-status poll.
+struct ExchangeOrderUpdate {
+    bool success{false};
+    std::string status{};
+    nexus::core::Quantity filled_quantity{0};
+    nexus::core::Price average_price{};
+    std::string message{};
+};
+
 } // namespace nexus::oms

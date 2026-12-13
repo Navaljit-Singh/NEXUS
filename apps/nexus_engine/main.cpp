@@ -13,6 +13,8 @@
 #include "nexus/risk/risk_manager.hpp"
 #include "nexus/storage/parquet_writer.hpp"
 #include "nexus/strategy/sample_strategy.hpp"
+#include "nexus/strategy/strategy_base.hpp"
+#include "nexus/strategy/vwap_strategy.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -23,6 +25,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <mutex>
 #include <unordered_map>
 
 namespace {
@@ -83,7 +86,8 @@ int main(int argc, char* argv[]) {
         std::filesystem::create_directories(log_parent, fs_ec);
     }
     nexus::core::Logger::instance().init(
-        cfg.logging.log_file, cfg.logging.level, cfg.logging.console_output);
+        cfg.logging.log_file, cfg.logging.level, cfg.logging.console_output,
+        cfg.cpu_affinity.logging_thread);
 
     NEXUS_LOG_INFO("NEXUS engine [", cfg.engine_name, "] starting in [",
                    nexus::core::to_string(cfg.environment), "] mode with ",
@@ -91,6 +95,9 @@ int main(int argc, char* argv[]) {
 
     // 3. Risk manager, Upstox REST client, and OMS
     nexus::risk::RiskManager risk_manager{cfg.risk};
+    if (cfg.kill_switch_enabled) {
+        risk_manager.trigger_kill_switch();
+    }
     nexus::oms::UpstoxOrderClient upstox_order_client{
         cfg.upstox.order_api_base_url,
         cfg.upstox.auth_token,
@@ -98,10 +105,13 @@ int main(int argc, char* argv[]) {
 
     std::atomic<std::uint64_t> orders_submitted{0};
     std::atomic<std::uint64_t> orders_filled{0};
+    std::mutex mark_mu;
+    std::unordered_map<nexus::core::InstrumentId, nexus::core::Price> last_prices;
+    std::unordered_map<nexus::core::InstrumentId, std::unique_ptr<nexus::strategy::StrategyBase>> strategies;
 
     nexus::oms::OrderManager order_manager{
         risk_manager,
-        [&orders_filled](const nexus::oms::Order& order) {
+        [&orders_filled, &strategies](const nexus::oms::Order& order) {
             if (order.status == nexus::core::OrderStatus::Filled) {
                 orders_filled.fetch_add(1, std::memory_order_relaxed);
             }
@@ -109,6 +119,9 @@ int main(int argc, char* argv[]) {
                            " inst=", order.instrument_id,
                            " status=", nexus::core::to_string(order.status),
                            " px=", order.limit_price.to_double());
+            if (auto it = strategies.find(order.instrument_id); it != strategies.end() && it->second) {
+                it->second->on_order_update(order);
+            }
         }};
 
     // 4. Lock-free SPSC queues decoupling Market Data -> Strategy -> Storage
@@ -136,6 +149,31 @@ int main(int argc, char* argv[]) {
         force_mock,
         cfg.market_data.feed_mode,
         cfg.upstox.market_data_authorize_url};
+    feed_client.set_cpu_affinity(cfg.cpu_affinity.market_data_thread);
+
+    auto submit_signal = [&](const nexus::strategy::SignalResult& sig,
+                             nexus::core::InstrumentId id) -> bool {
+        if (sig.action == nexus::strategy::SignalResult::Action::Hold || sig.quantity == 0) {
+            return false;
+        }
+        const auto side = (sig.action == nexus::strategy::SignalResult::Action::Buy)
+            ? nexus::core::Side::Buy
+            : nexus::core::Side::Sell;
+        nexus::core::Price ref_px = sig.target_price;
+        {
+            std::lock_guard<std::mutex> lock(mark_mu);
+            if (auto it = last_prices.find(id); it != last_prices.end()) {
+                ref_px = it->second;
+            }
+        }
+        const auto oid = order_manager.submit_order(
+            id, side, nexus::core::OrderType::Limit, sig.target_price, sig.quantity, ref_px);
+        if (oid != 0) {
+            orders_submitted.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    };
 
     // Configure OMS execution handler (Paper fill simulation vs Live Upstox REST)
     order_manager.set_execution_handler(
@@ -151,6 +189,7 @@ int main(int argc, char* argv[]) {
                     NEXUS_LOG_INFO("Upstox live order placed: exch_id=", resp.exchange_order_id,
                                    " rtt_us=", resp.round_trip_ns / 1000.0);
                 } else {
+                    NEXUS_LOG_ERROR("Upstox live order failed: ", resp.error_message);
                     oms.on_reject(order.order_id, resp.error_message);
                 }
             } else {
@@ -162,29 +201,33 @@ int main(int argc, char* argv[]) {
     // 6. Per-instrument OrderBooks, BarAggregators, and Strategies on Strategy thread
     std::unordered_map<nexus::core::InstrumentId, std::unique_ptr<nexus::order_book::OrderBook>> order_books;
     std::unordered_map<nexus::core::InstrumentId, std::unique_ptr<nexus::order_book::BarAggregator>> bar_aggs;
-    std::unordered_map<nexus::core::InstrumentId, std::unique_ptr<nexus::strategy::EMACrossStrategy>> strategies;
-    std::unordered_map<nexus::core::InstrumentId, nexus::core::Price> last_prices;
+
+    const bool use_ema = cfg.strategy.name == "ema_cross" || cfg.strategy.name == "ema";
+    NEXUS_LOG_INFO("Strategy [", use_ema ? "ema_cross" : "vwap_session",
+                   "] qty=", cfg.strategy.order_quantity,
+                   " bars=", cfg.market_data.synthetic_bar_interval_seconds, "s");
 
     for (const auto& sub : cfg.market_data.subscriptions) {
         const auto inst_id = feed_client.get_instrument_id(sub);
         if (inst_id == 0) continue;
 
         order_books.emplace(inst_id, std::make_unique<nexus::order_book::OrderBook>(inst_id));
-        strategies.emplace(inst_id, std::make_unique<nexus::strategy::EMACrossStrategy>(
-            9, 21,
-            [&order_manager, &last_prices, &orders_submitted](const nexus::strategy::SignalResult& sig,
-                                                              nexus::core::InstrumentId id) {
-                const auto side = (sig.action == nexus::strategy::SignalResult::Action::Buy)
-                    ? nexus::core::Side::Buy
-                    : nexus::core::Side::Sell;
-                const auto ref_px = last_prices.contains(id) ? last_prices[id] : sig.target_price;
-                const auto oid = order_manager.submit_order(
-                    id, side, nexus::core::OrderType::Limit, sig.target_price, sig.quantity, ref_px);
-                if (oid != 0) {
-                    orders_submitted.fetch_add(1, std::memory_order_relaxed);
-                }
-            },
-            10));
+        if (use_ema) {
+            strategies.emplace(inst_id, std::make_unique<nexus::strategy::EMACrossStrategy>(
+                cfg.strategy.fast_period,
+                cfg.strategy.slow_period,
+                [submit_signal](const nexus::strategy::SignalResult& sig, nexus::core::InstrumentId id) {
+                    (void)submit_signal(sig, id);
+                },
+                cfg.strategy.order_quantity));
+        } else {
+            nexus::strategy::VwapSessionStrategy::Settings vw{};
+            vw.session_open_minute = cfg.strategy.session_open_minute;
+            vw.opening_range_minutes = cfg.strategy.opening_range_minutes;
+            vw.flatten_minute = cfg.strategy.flatten_minute;
+            vw.order_qty = cfg.strategy.order_quantity;
+            strategies.emplace(inst_id, std::make_unique<nexus::strategy::VwapSessionStrategy>(vw, submit_signal));
+        }
 
         bar_aggs.emplace(inst_id, std::make_unique<nexus::order_book::BarAggregator>(
             inst_id,
@@ -242,7 +285,10 @@ int main(int argc, char* argv[]) {
                             it->second->on_book_update(item);
                         }
                     } else if constexpr (std::is_same_v<T, nexus::core::TickData>) {
-                        last_prices[id] = item.ltp;
+                        {
+                            std::lock_guard<std::mutex> lock(mark_mu);
+                            last_prices[id] = item.ltp;
+                        }
                         if (auto it = bar_aggs.find(id); it != bar_aggs.end()) {
                             it->second->on_tick(item);
                         }
@@ -274,7 +320,63 @@ int main(int argc, char* argv[]) {
         }
     });
 
-    // 9. Connect Market Data Feed
+    // 9. Order-status poller. Live fills land here. Paper fills are applied in the handler.
+    const bool live_orders = cfg.environment == nexus::core::EngineEnvironment::Live &&
+                             !cfg.upstox.auth_token.empty();
+    std::atomic<bool> oms_running{true};
+    std::thread oms_thread([&]() {
+        if (nexus::core::ThreadUtil::pin_current_thread(cfg.cpu_affinity.oms_thread)) {
+            NEXUS_LOG_INFO("OMS thread pinned to CPU core ", cfg.cpu_affinity.oms_thread);
+        }
+
+        auto next_mtm = std::chrono::steady_clock::now();
+        while (oms_running.load(std::memory_order_acquire)) {
+            if (live_orders) {
+                for (const auto& working : order_manager.working_orders()) {
+                    if (working.exchange_order_id.empty()) {
+                        continue;
+                    }
+                    const auto update = upstox_order_client.fetch_order(working.exchange_order_id);
+                    order_manager.apply_exchange_update(working.order_id, update);
+                }
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next_mtm) {
+                std::unordered_map<nexus::core::InstrumentId, nexus::core::Price> marks;
+                {
+                    std::lock_guard<std::mutex> lock(mark_mu);
+                    marks = last_prices;
+                }
+                const double realised = risk_manager.realised_pnl();
+                const double unrealised = order_manager.position_manager().total_unrealized_pnl(marks);
+                NEXUS_LOG_INFO("PnL realised_inr=", realised,
+                               " unrealised_inr=", unrealised,
+                               " net_inr=", realised + unrealised,
+                               " open_orders=", order_manager.open_order_count(),
+                               " kill_switch=", risk_manager.kill_switch_active() ? "on" : "off");
+                next_mtm = now + std::chrono::seconds{5};
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.upstox.order_poll_interval_ms));
+        }
+
+        if (live_orders) {
+            for (const auto& working : order_manager.working_orders()) {
+                if (!working.exchange_order_id.empty()) {
+                    const auto resp = upstox_order_client.cancel_order(working.exchange_order_id);
+                    if (!resp.success) {
+                        NEXUS_LOG_ERROR("Upstox cancel failed for ", working.exchange_order_id,
+                                        ": ", resp.error_message,
+                                        ". Local order marked cancelled; check the exchange.");
+                    }
+                }
+                order_manager.mark_cancelled(working.order_id);
+            }
+        }
+    });
+
+    // 10. Connect Market Data Feed
     feed_client.connect();
     NEXUS_LOG_INFO("NEXUS engine running. Press Ctrl+C to stop.");
 
@@ -292,6 +394,11 @@ int main(int argc, char* argv[]) {
         strategy_thread.join();
     }
 
+    oms_running.store(false, std::memory_order_release);
+    if (oms_thread.joinable()) {
+        oms_thread.join();
+    }
+
     storage_running.store(false, std::memory_order_release);
     if (storage_thread.joinable()) {
         storage_thread.join();
@@ -307,7 +414,8 @@ int main(int argc, char* argv[]) {
                    " bars_parquet=", parquet_writer.total_bars_written(),
                    " dropped_md=", dropped_md_events.load(),
                    " dropped_storage=", dropped_storage_events.load(),
-                   " realised_pnl_inr=", risk_manager.realised_pnl());
+                   " realised_pnl_inr=", risk_manager.realised_pnl(),
+                   " unrealised_pnl_inr=", order_manager.position_manager().total_unrealized_pnl(last_prices));
 
     if (stats.count > 0) {
         NEXUS_LOG_INFO("Hot-Path Processing Latency (ns) [samples=", stats.count,

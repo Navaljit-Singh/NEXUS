@@ -41,6 +41,13 @@ static void test_config_loader() {
                 "parquet_directory": "./data_test",
                 "batch_size": 250
             },
+            "strategy": {
+                "name": "vwap_session",
+                "order_quantity": 25,
+                "session_open": "09:20",
+                "flatten_time": "15:05",
+                "opening_range_minutes": 20
+            },
             "logging": {
                 "level": "WARN",
                 "console_output": false
@@ -62,6 +69,11 @@ static void test_config_loader() {
     NEXUS_CHECK(cfg.storage.batch_size == 250);
     NEXUS_CHECK(cfg.logging.level == nexus::core::LogLevel::WARN);
     NEXUS_CHECK(cfg.logging.console_output == false);
+    NEXUS_CHECK(cfg.strategy.name == "vwap_session");
+    NEXUS_CHECK(cfg.strategy.order_quantity == 25);
+    NEXUS_CHECK(cfg.strategy.session_open_minute == 9 * 60 + 20);
+    NEXUS_CHECK(cfg.strategy.flatten_minute == 15 * 60 + 5);
+    NEXUS_CHECK(cfg.strategy.opening_range_minutes == 20);
 
     std::cout << "[PASS] test_config_loader\n";
 }

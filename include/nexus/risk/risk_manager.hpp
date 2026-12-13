@@ -57,6 +57,8 @@ public:
                          nexus::core::Side     side,
                          nexus::core::Price    avg_cost);
 
+    void add_realized_pnl(double pnl_delta) noexcept;
+
     void on_order_opened();
     void on_order_closed();
 
@@ -73,9 +75,9 @@ private:
     std::atomic<bool>          kill_switch_{false};
     std::atomic<std::uint32_t> open_order_count_{0};
 
-    double        daily_pnl_{0.0};
-    std::uint64_t last_order_epoch_ns_{0};
-    std::uint32_t orders_this_second_{0};
+    std::atomic<double>        daily_pnl_{0.0};
+    std::uint64_t              last_order_epoch_ns_{0};
+    std::uint32_t              orders_this_second_{0};
 };
 
 } // namespace nexus::risk

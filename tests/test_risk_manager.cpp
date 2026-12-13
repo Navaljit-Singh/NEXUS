@@ -63,6 +63,19 @@ static void test_kill_switch() {
     std::cout << "[PASS] test_kill_switch\n";
 }
 
+static void test_daily_loss_trips_kill_switch() {
+    RiskLimits limits{};
+    limits.max_daily_loss_inr = 1000.0;
+    RiskManager rm{limits};
+
+    rm.add_realized_pnl(-1000.0);
+    NEXUS_CHECK(rm.kill_switch_active());
+    const auto result = rm.check_order(1, Side::Buy, Price::from_double(100.0), 10, Price::from_double(100.0));
+    NEXUS_CHECK(result == RiskCheckResult::KillSwitch);
+
+    std::cout << "[PASS] test_daily_loss_trips_kill_switch\n";
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -70,6 +83,7 @@ int main() {
     test_approved();
     test_reject_quantity();
     test_kill_switch();
+    test_daily_loss_trips_kill_switch();
 
     std::cout << "All RiskManager tests passed.\n";
     return 0;

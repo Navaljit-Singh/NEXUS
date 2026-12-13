@@ -37,6 +37,12 @@ UpstoxFeedClient::~UpstoxFeedClient() {
     disconnect();
 }
 
+void UpstoxFeedClient::set_cpu_affinity(int cpu_core) {
+    if (ws_client_) {
+        ws_client_->set_cpu_affinity(cpu_core);
+    }
+}
+
 void UpstoxFeedClient::connect() {
     NEXUS_LOG_INFO("UpstoxFeedClient: connecting feed gateway...");
     ws_client_->start();

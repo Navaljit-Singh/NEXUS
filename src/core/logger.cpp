@@ -1,4 +1,5 @@
 #include "nexus/core/logger.hpp"
+#include "nexus/core/thread_utils.hpp"
 #include "nexus/core/time.hpp"
 #include <cstdio>
 #include <chrono>
@@ -14,9 +15,10 @@ Logger::~Logger() {
     shutdown();
 }
 
-void Logger::init(std::string_view log_file_path, LogLevel min_level, bool echo_console) {
+void Logger::init(std::string_view log_file_path, LogLevel min_level, bool echo_console, int cpu_core) {
     min_level_    = min_level;
     echo_console_ = echo_console;
+    worker_cpu_   = cpu_core;
     file_stream_.open(std::string(log_file_path), std::ios::out | std::ios::app);
     running_       = true;
     worker_thread_ = std::thread(&Logger::worker_loop, this);
@@ -42,6 +44,7 @@ void Logger::log(LogLevel level, std::string_view msg) noexcept {
 }
 
 void Logger::worker_loop() {
+    (void)ThreadUtil::pin_current_thread(worker_cpu_);
     while (running_ || !queue_->empty()) {
         LogEntry e;
         if (queue_->pop(e)) {

@@ -174,8 +174,11 @@ Edit `configs/nexus_config.json` to set:
 | `instruments` | List of instrument keys to subscribe |
 | `log_level` | `DEBUG` / `INFO` / `WARN` / `ERROR` |
 | `data_dir` | Directory for Parquet output |
-| `risk.max_order_value` | Per-order value cap (INR) |
-| `risk.daily_loss_limit` | Maximum daily loss before engine halts (INR) |
+| `risk.max_order_value_inr` | Per-order value cap (INR) |
+| `risk.max_daily_loss_inr` | Daily loss that trips the kill switch (INR) |
+| `strategy.name` | `vwap_session` (default) or `ema_cross` |
+| `strategy.session_open` / `flatten_time` | IST session window for the VWAP strategy |
+| `upstox.order_poll_interval_ms` | Live order-status poll interval |
 
 ---
 

@@ -4,6 +4,7 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -75,6 +76,76 @@ UpstoxOrderRequest UpstoxOrderClient::to_upstox_request(
             break;
     }
     return req;
+}
+
+namespace {
+
+double read_number(const boost::property_tree::ptree& pt, const std::string& key) {
+    if (auto value = pt.get_optional<double>(key)) {
+        return *value;
+    }
+    if (auto text = pt.get_optional<std::string>(key)) {
+        try {
+            return std::stod(*text);
+        } catch (const std::exception&) {
+            return 0.0;
+        }
+    }
+    return 0.0;
+}
+
+std::string first_error_message(const boost::property_tree::ptree& pt) {
+    if (auto errs = pt.get_child_optional("errors")) {
+        for (const auto& item : *errs) {
+            const auto msg = item.second.get<std::string>("message", "");
+            if (!msg.empty()) {
+                return msg;
+            }
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+ExchangeOrderUpdate UpstoxOrderClient::parse_order_details(unsigned int http_status,
+                                                           const std::string& body) {
+    ExchangeOrderUpdate out{};
+    if (body.empty()) {
+        out.message = "Empty response body (HTTP " + std::to_string(http_status) + ")";
+        return out;
+    }
+
+    try {
+        std::istringstream iss(body);
+        boost::property_tree::ptree pt;
+        boost::property_tree::read_json(iss, pt);
+
+        const auto status = pt.get<std::string>("status", "");
+        if (http_status < 200 || http_status >= 300 || status != "success") {
+            out.message = first_error_message(pt);
+            if (out.message.empty()) {
+                out.message = "HTTP " + std::to_string(http_status) + ": " + body;
+            }
+            return out;
+        }
+
+        out.success = true;
+        out.status = pt.get<std::string>("data.status", "");
+        out.message = pt.get<std::string>("data.status_message", "");
+        const double filled = read_number(pt, "data.filled_quantity");
+        if (filled > 0.0) {
+            out.filled_quantity = static_cast<nexus::core::Quantity>(std::llround(filled));
+        }
+        const double average = read_number(pt, "data.average_price");
+        if (average > 0.0) {
+            out.average_price = nexus::core::Price::from_double(average);
+        }
+    } catch (const std::exception& e) {
+        out.success = false;
+        out.message = std::string("JSON parse error: ") + e.what();
+    }
+    return out;
 }
 
 UpstoxOrderResponse UpstoxOrderClient::parse_order_response(
@@ -184,6 +255,31 @@ UpstoxOrderResponse UpstoxOrderClient::cancel_order(const std::string& exchange_
         return err;
     }
     return parse_order_response(http_resp.status_code, http_resp.body, http_resp.round_trip_ns);
+}
+
+ExchangeOrderUpdate UpstoxOrderClient::fetch_order(const std::string& exchange_order_id) const {
+    if (auth_token_.empty()) {
+        ExchangeOrderUpdate err{};
+        err.message = "Missing Upstox auth_token for order status";
+        return err;
+    }
+
+    std::vector<std::pair<std::string, std::string>> headers{
+        {"Accept", "application/json"},
+        {"Authorization", "Bearer " + auth_token_},
+    };
+    if (!algo_name_.empty()) {
+        headers.emplace_back("X-Algo-Name", algo_name_);
+    }
+
+    const auto url = base_url_ + "/order/details?order_id=" + exchange_order_id;
+    const auto http_resp = nexus::core::HttpClient::request("GET", url, headers);
+    if (!http_resp.error.empty()) {
+        ExchangeOrderUpdate err{};
+        err.message = http_resp.error;
+        return err;
+    }
+    return parse_order_details(http_resp.status_code, http_resp.body);
 }
 
 } // namespace nexus::oms

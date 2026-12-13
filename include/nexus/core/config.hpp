@@ -40,6 +40,17 @@ struct UpstoxConfig {
     std::string market_data_ws_url{"wss://api.upstox.com/v2/feed/market-data-feed"};
     std::string order_api_base_url{"https://api-hft.upstox.com/v3"};
     std::string algo_name{};
+    int order_poll_interval_ms{500};
+};
+
+struct StrategyConfig {
+    std::string name{"vwap_session"};
+    std::uint32_t order_quantity{10};
+    std::size_t fast_period{9};
+    std::size_t slow_period{21};
+    int session_open_minute{9 * 60 + 15};
+    int opening_range_minutes{15};
+    int flatten_minute{15 * 60 + 10};
 };
 
 struct MarketDataConfig {
@@ -66,7 +77,9 @@ struct NexusConfig {
     CpuAffinityConfig cpu_affinity{};
     UpstoxConfig upstox{};
     MarketDataConfig market_data{};
+    StrategyConfig strategy{};
     nexus::risk::RiskLimits risk{};
+    bool kill_switch_enabled{false};
     StorageConfig storage{};
     LoggingConfig logging{};
 };

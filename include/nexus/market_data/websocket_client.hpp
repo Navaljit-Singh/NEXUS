@@ -24,6 +24,7 @@ struct WebSocketConfig {
     bool auto_reconnect{true};
     std::uint32_t reconnect_interval_ms{2000};
     bool mock_mode{false}; // Set true to run synthetic protobuf stream
+    int cpu_core{-1};
 };
 
 class UpstoxWebSocketClient {
@@ -35,6 +36,7 @@ public:
 
     void start();
     void stop();
+    void set_cpu_affinity(int cpu_core) noexcept { config_.cpu_core = cpu_core; }
 
     [[nodiscard]] bool is_connected() const noexcept {
         return connected_.load(std::memory_order_acquire);

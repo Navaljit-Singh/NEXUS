@@ -12,6 +12,23 @@ namespace nexus::core {
 
 namespace {
 
+int parse_hhmm(const std::string& text, int fallback) {
+    const auto colon = text.find(':');
+    if (colon == std::string::npos) {
+        return fallback;
+    }
+    try {
+        const int hour = std::stoi(text.substr(0, colon));
+        const int minute = std::stoi(text.substr(colon + 1));
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            return fallback;
+        }
+        return hour * 60 + minute;
+    } catch (const std::exception&) {
+        return fallback;
+    }
+}
+
 std::string to_lower_ascii(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -63,6 +80,10 @@ NexusConfig ConfigLoader::load_from_file(const std::string& filepath) {
     cfg.upstox.order_api_base_url        = pt.get<std::string>(
         "upstox.order_api_base_url", cfg.upstox.order_api_base_url);
     cfg.upstox.algo_name                 = pt.get<std::string>("upstox.algo_name", "");
+    cfg.upstox.order_poll_interval_ms    = pt.get<int>("upstox.order_poll_interval_ms", cfg.upstox.order_poll_interval_ms);
+    if (cfg.upstox.order_poll_interval_ms < 50) {
+        cfg.upstox.order_poll_interval_ms = 50;
+    }
 
     // Allow secure token injection via environment variable
     if (const char* env_token = std::getenv("UPSTOX_ACCESS_TOKEN"); env_token && *env_token != '\0') {
@@ -88,6 +109,18 @@ NexusConfig ConfigLoader::load_from_file(const std::string& filepath) {
         cfg.market_data.subscriptions.push_back("NSE_EQ|INE002A01018");
     }
 
+    cfg.strategy.name = pt.get<std::string>("strategy.name", cfg.strategy.name);
+    cfg.strategy.order_quantity = pt.get<std::uint32_t>("strategy.order_quantity", cfg.strategy.order_quantity);
+    cfg.strategy.fast_period = pt.get<std::size_t>("strategy.fast_period", cfg.strategy.fast_period);
+    cfg.strategy.slow_period = pt.get<std::size_t>("strategy.slow_period", cfg.strategy.slow_period);
+    cfg.strategy.opening_range_minutes = pt.get<int>(
+        "strategy.opening_range_minutes", cfg.strategy.opening_range_minutes);
+    cfg.strategy.session_open_minute = parse_hhmm(
+        pt.get<std::string>("strategy.session_open", "09:15"), cfg.strategy.session_open_minute);
+    cfg.strategy.flatten_minute = parse_hhmm(
+        pt.get<std::string>("strategy.flatten_time", "15:10"), cfg.strategy.flatten_minute);
+
+    cfg.kill_switch_enabled = pt.get<bool>("risk.kill_switch_enabled", cfg.kill_switch_enabled);
     cfg.risk.max_order_quantity = pt.get<Quantity>("risk.max_order_quantity", cfg.risk.max_order_quantity);
     cfg.risk.max_order_value_inr = pt.get<double>("risk.max_order_value_inr", cfg.risk.max_order_value_inr);
     cfg.risk.max_daily_loss_inr  = pt.get<double>("risk.max_daily_loss_inr", cfg.risk.max_daily_loss_inr);

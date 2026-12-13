@@ -109,11 +109,13 @@ set(NEXUS_RISK_SOURCES
 
 set(NEXUS_OMS_SOURCES
     src/oms/order_manager.cpp
+    src/oms/position_manager.cpp
     src/oms/upstox_order_client.cpp)
 
 set(NEXUS_STRATEGY_SOURCES
     src/strategy/strategy_base.cpp
-    src/strategy/sample_strategy.cpp)
+    src/strategy/sample_strategy.cpp
+    src/strategy/vwap_strategy.cpp)
 
 set(NEXUS_STORAGE_SOURCES
     src/storage/parquet_writer.cpp)
@@ -163,6 +165,7 @@ set(TEST_TARGETS
     test_parquet_writer
     test_config
     test_upstox_oms
+    test_vwap_strategy
 )
 
 foreach(test_name ${TEST_TARGETS})

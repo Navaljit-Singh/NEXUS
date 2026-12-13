@@ -3,6 +3,7 @@
 
 #include <nexus/core/http_client.hpp>
 #include <nexus/core/logger.hpp>
+#include <nexus/core/thread_utils.hpp>
 #include <nexus/core/time.hpp>
 
 #include <boost/asio/connect.hpp>
@@ -62,6 +63,9 @@ void UpstoxWebSocketClient::stop() {
 }
 
 void UpstoxWebSocketClient::network_thread_loop() {
+    if (nexus::core::ThreadUtil::pin_current_thread(config_.cpu_core)) {
+        NEXUS_LOG_INFO("Market-data thread pinned to CPU core ", config_.cpu_core);
+    }
     while (running_.load()) {
         try {
             connect_and_run();
@@ -182,6 +186,9 @@ void UpstoxWebSocketClient::connect_and_run() {
 }
 
 void UpstoxWebSocketClient::mock_thread_loop() {
+    if (nexus::core::ThreadUtil::pin_current_thread(config_.cpu_core)) {
+        NEXUS_LOG_INFO("Market-data thread pinned to CPU core ", config_.cpu_core);
+    }
     connected_.store(true);
     std::mt19937 rng{std::random_device{}()};
     std::uniform_real_distribution<double> price_dist{2500.0, 2520.0};

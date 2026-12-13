@@ -27,6 +27,7 @@ public:
 
     void connect();
     void disconnect();
+    void set_cpu_affinity(int cpu_core);
     [[nodiscard]] bool is_connected() const noexcept;
 
     [[nodiscard]] nexus::core::InstrumentId get_instrument_id(const std::string& key) const;

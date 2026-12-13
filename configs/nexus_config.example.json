@@ -17,7 +17,8 @@
     "market_data_authorize_url": "https://api.upstox.com/v3/feed/market-data-feed/authorize",
     "market_data_ws_url": "wss://api.upstox.com/v2/feed/market-data-feed",
     "order_api_base_url": "https://api-hft.upstox.com/v3",
-    "algo_name": ""
+    "algo_name": "",
+    "order_poll_interval_ms": 500
   },
   "market_data": {
     "feed_mode": "full",
@@ -28,7 +29,16 @@
       "NSE_INDEX|Nifty Bank"
     ],
     "buffer_capacity": 65536,
-    "synthetic_bar_interval_seconds": 1
+    "synthetic_bar_interval_seconds": 60
+  },
+  "strategy": {
+    "name": "vwap_session",
+    "order_quantity": 10,
+    "fast_period": 9,
+    "slow_period": 21,
+    "opening_range_minutes": 15,
+    "session_open": "09:15",
+    "flatten_time": "15:10"
   },
   "risk": {
     "max_order_quantity": 5000,

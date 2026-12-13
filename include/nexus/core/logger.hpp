@@ -51,7 +51,8 @@ public:
         return logger;
     }
 
-    void init(std::string_view log_file_path, LogLevel min_level = LogLevel::DEBUG, bool echo_console = true);
+    void init(std::string_view log_file_path, LogLevel min_level = LogLevel::DEBUG, bool echo_console = true,
+              int cpu_core = -1);
     void shutdown();
 
     void log(LogLevel level, std::string_view msg) noexcept;
@@ -82,6 +83,7 @@ private:
     std::mutex push_mutex_;
     LogLevel min_level_{LogLevel::DEBUG};
     bool echo_console_{true};
+    int worker_cpu_{-1};
 };
 
 } // namespace nexus::core

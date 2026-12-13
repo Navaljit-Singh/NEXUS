@@ -22,6 +22,17 @@ Makefile
 *~
 .DS_Store
 
+# Secrets
+configs/nexus_config.json
+.upstox_token
+.upstox_code
+.upstox_body
+.env
+*.secret
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
 # Logs and Data
 logs/
 data/

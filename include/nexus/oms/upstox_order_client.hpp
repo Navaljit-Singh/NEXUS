@@ -39,6 +39,7 @@ public:
 
     [[nodiscard]] UpstoxOrderResponse place_order(const UpstoxOrderRequest& req) const;
     [[nodiscard]] UpstoxOrderResponse cancel_order(const std::string& exchange_order_id) const;
+    [[nodiscard]] ExchangeOrderUpdate fetch_order(const std::string& exchange_order_id) const;
 
     static std::string build_place_order_json(const UpstoxOrderRequest& req);
     static UpstoxOrderRequest to_upstox_request(const Order& order,
@@ -46,6 +47,8 @@ public:
     static UpstoxOrderResponse parse_order_response(unsigned int http_status,
                                                     const std::string& body,
                                                     std::uint64_t round_trip_ns);
+    static ExchangeOrderUpdate parse_order_details(unsigned int http_status,
+                                                   const std::string& body);
 
 private:
     std::string base_url_;

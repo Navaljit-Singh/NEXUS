@@ -60,7 +60,7 @@ RiskCheckResult RiskManager::check_order(nexus::core::InstrumentId /*id*/,
     }
 
     // 7. Daily loss limit
-    if (daily_pnl_ <= -limits_.max_daily_loss_inr) {
+    if (daily_pnl_.load(std::memory_order_relaxed) <= -limits_.max_daily_loss_inr) {
         return RiskCheckResult::RejectedDailyLoss;
     }
 
@@ -79,7 +79,20 @@ void RiskManager::on_order_filled(nexus::core::Quantity qty,
         // Bought at price vs avg_cost reference (closing a short, etc.)
         pnl_contribution = (avg_cost - price).to_double() * static_cast<double>(qty);
     }
-    daily_pnl_ += pnl_contribution;
+    add_realized_pnl(pnl_contribution);
+}
+
+void RiskManager::add_realized_pnl(double pnl_delta) noexcept {
+    if (pnl_delta == 0.0) return;
+    double cur = daily_pnl_.load(std::memory_order_relaxed);
+    double next = cur;
+    do {
+        next = cur + pnl_delta;
+    } while (!daily_pnl_.compare_exchange_weak(cur, next, std::memory_order_relaxed));
+
+    if (next <= -limits_.max_daily_loss_inr && !kill_switch_.load(std::memory_order_relaxed)) {
+        trigger_kill_switch();
+    }
 }
 
 void RiskManager::on_order_opened() {
@@ -100,11 +113,11 @@ bool RiskManager::kill_switch_active() const noexcept {
 }
 
 double RiskManager::realised_pnl() const noexcept {
-    return daily_pnl_;
+    return daily_pnl_.load(std::memory_order_relaxed);
 }
 
 void RiskManager::reset_daily() noexcept {
-    daily_pnl_           = 0.0;
+    daily_pnl_.store(0.0, std::memory_order_relaxed);
     orders_this_second_  = 0;
     last_order_epoch_ns_ = 0;
 }
