@@ -82,21 +82,21 @@ Leave `upstox.auth_token` empty in the config file. Do not commit the API secret
 
 ### Run
 
-In WSL:
+Start this before 09:15 IST, on the network the laptop will keep, and leave the machine awake until 15:10. The token from the previous day is already dead after 3:30 AM.
 
 ```bash
 cd /mnt/d/NEXUS
-export UPSTOX_ACCESS_TOKEN=$(cat .upstox_token)
-./build/debug/nexus_engine --config configs/nexus_config.json --env paper
+bash scripts/run_paper_session.sh
 ```
 
-A good start looks like this in the log:
+A good start looks like this in `logs/nexus.log`:
 
 - `starting in [paper] mode`
 - `UpstoxWebSocketClient authorized`
 - `Sent Upstox subscription` with your instrument keys
+- `First price inst=` once each subscribed name starts ticking
 
-PnL is printed about every 5 seconds. With the market closed, or outside 09:30–15:10 IST, `orders_submitted` stays 0.
+PnL is printed about every 5 seconds. Outside 09:30–15:10 IST, or while price is still inside the opening range, there is no order. Index keys are watched and are not ordered. `scripts/run_paper.sh` stops after 25 seconds; do not use it for the session.
 
 ## What to edit before a real session
 

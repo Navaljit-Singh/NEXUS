@@ -11,6 +11,7 @@
 #include <string_view>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 #include <atomic>
 
 namespace nexus::market_data {
@@ -35,6 +36,8 @@ public:
      */
     int decode(const std::uint8_t* data, std::size_t length);
 
+    void note_first_price(nexus::core::InstrumentId id, nexus::core::Price price);
+
     [[nodiscard]] std::uint64_t total_messages_decoded() const noexcept {
         return messages_decoded_.load(std::memory_order_relaxed);
     }
@@ -50,6 +53,7 @@ private:
     std::unordered_map<std::string, nexus::core::InstrumentId> key_to_id_;
     std::unordered_map<nexus::core::InstrumentId, std::string> id_to_key_;
     std::unordered_map<nexus::core::InstrumentId, nexus::core::TimestampNs> last_ltt_map_;
+    std::unordered_set<nexus::core::InstrumentId> announced_prices_;
     nexus::core::InstrumentId next_instrument_id_{1};
 
     std::atomic<std::uint64_t> messages_decoded_{0};

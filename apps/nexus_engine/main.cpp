@@ -27,6 +27,7 @@
 #include <thread>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -93,6 +94,13 @@ int main(int argc, char* argv[]) {
                    nexus::core::to_string(cfg.environment), "] mode with ",
                    cfg.market_data.subscriptions.size(), " instruments");
 
+    if (cfg.environment != nexus::core::EngineEnvironment::Simulation &&
+        cfg.upstox.auth_token.empty()) {
+        std::cerr << "Paper and live mode need UPSTOX_ACCESS_TOKEN. Renew it with scripts/renew_upstox_token.py.\n";
+        NEXUS_LOG_ERROR("Paper and live mode need UPSTOX_ACCESS_TOKEN. Renew it with scripts/renew_upstox_token.py.");
+        return 1;
+    }
+
     // 3. Risk manager, Upstox REST client, and OMS
     nexus::risk::RiskManager risk_manager{cfg.risk};
     if (cfg.kill_switch_enabled) {
@@ -132,11 +140,7 @@ int main(int argc, char* argv[]) {
     std::atomic<std::uint64_t> dropped_storage_events{0};
 
     // 5. Market data feed client (runs network/mock thread, pushes into md_to_strategy_queue)
-    const bool force_mock = (cfg.environment == nexus::core::EngineEnvironment::Simulation) ||
-                            cfg.upstox.auth_token.empty();
-    if (cfg.environment == nexus::core::EngineEnvironment::Live && cfg.upstox.auth_token.empty()) {
-        NEXUS_LOG_WARN("Live environment requested without auth_token/UPSTOX_ACCESS_TOKEN; running feed in mock mode");
-    }
+    const bool force_mock = cfg.environment == nexus::core::EngineEnvironment::Simulation;
 
     nexus::market_data::UpstoxFeedClient feed_client{
         cfg.upstox.auth_token,
@@ -151,9 +155,18 @@ int main(int argc, char* argv[]) {
         cfg.upstox.market_data_authorize_url};
     feed_client.set_cpu_affinity(cfg.cpu_affinity.market_data_thread);
 
+    std::unordered_set<nexus::core::InstrumentId> non_equity_noted;
     auto submit_signal = [&](const nexus::strategy::SignalResult& sig,
                              nexus::core::InstrumentId id) -> bool {
         if (sig.action == nexus::strategy::SignalResult::Action::Hold || sig.quantity == 0) {
+            return false;
+        }
+        const auto inst_key = feed_client.get_instrument_key(id);
+        if (inst_key.rfind("NSE_EQ|", 0) != 0) {
+            if (non_equity_noted.insert(id).second) {
+                NEXUS_LOG_INFO("No order for ", inst_key.empty() ? std::to_string(id) : inst_key,
+                               "; only NSE equity is tradable");
+            }
             return false;
         }
         const auto side = (sig.action == nexus::strategy::SignalResult::Action::Buy)

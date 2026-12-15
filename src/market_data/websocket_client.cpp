@@ -107,7 +107,10 @@ void UpstoxWebSocketClient::connect_and_run() {
         std::istringstream iss(auth_resp.body);
         boost::property_tree::ptree pt;
         boost::property_tree::read_json(iss, pt);
-        const auto redirect_uri = pt.get<std::string>("data.authorizedRedirectUri", "");
+        auto redirect_uri = pt.get<std::string>("data.authorizedRedirectUri", "");
+        if (redirect_uri.empty()) {
+            redirect_uri = pt.get<std::string>("data.authorized_redirect_uri", "");
+        }
         const auto parsed = nexus::core::HttpClient::parse_url(redirect_uri);
         if (!parsed.valid) {
             throw std::runtime_error("Upstox authorize response missing valid authorizedRedirectUri");
@@ -145,6 +148,14 @@ void UpstoxWebSocketClient::connect_and_run() {
         }
     }));
 
+    // A Wi-Fi change can leave the socket open with no error and no prices.
+    // Give up after 15 seconds of silence and let the outer loop authorize again.
+    websocket::stream_base::timeout timeouts{};
+    timeouts.handshake_timeout = std::chrono::seconds(15);
+    timeouts.idle_timeout = std::chrono::seconds(15);
+    timeouts.keep_alive_pings = false;
+    ws.set_option(timeouts);
+
     ws.handshake(ws_host, ws_path);
     connected_.store(true);
     NEXUS_LOG_INFO("UpstoxWebSocketClient connected to wss://", ws_host, ws_path);
@@ -159,12 +170,10 @@ void UpstoxWebSocketClient::connect_and_run() {
     }
     json_sub << "]}}";
 
-    ws.text(true);
+    // V3 requires the subscription JSON as a binary WebSocket frame.
+    ws.binary(true);
     ws.write(net::buffer(json_sub.str()));
     NEXUS_LOG_INFO("Sent Upstox subscription: ", json_sub.str());
-
-    // Switch to binary mode for reading protobuf frames
-    ws.binary(true);
     beast::flat_buffer buffer;
 
     while (running_.load()) {

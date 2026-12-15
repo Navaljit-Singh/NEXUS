@@ -11,6 +11,20 @@ namespace nexus::market_data {
 
 namespace proto = com::upstox::marketdatafeeder::rpc::proto;
 
+nexus::core::TimestampNs to_epoch_ns(std::int64_t exchange_time, nexus::core::TimestampNs received_ns) {
+    if (exchange_time <= 0) {
+        return received_ns;
+    }
+    const auto value = static_cast<std::uint64_t>(exchange_time);
+    if (value < 100'000'000'000ULL) {
+        return value * 1'000'000'000ULL;
+    }
+    if (value < 100'000'000'000'000ULL) {
+        return value * 1'000'000ULL;
+    }
+    return value;
+}
+
 MarketDataDecoder::MarketDataDecoder(EventCallback callback)
     : event_callback_(std::move(callback)) {}
 
@@ -41,6 +55,13 @@ std::string MarketDataDecoder::get_instrument_key(nexus::core::InstrumentId inst
     return {};
 }
 
+void MarketDataDecoder::note_first_price(nexus::core::InstrumentId id, nexus::core::Price price) {
+    if (!announced_prices_.insert(id).second) {
+        return;
+    }
+    NEXUS_LOG_INFO("First price inst=", id, " ltp=", price.to_double());
+}
+
 int MarketDataDecoder::decode(const std::uint8_t* data, std::size_t length) {
     if (!data || length == 0) {
         return 0;
@@ -64,10 +85,11 @@ int MarketDataDecoder::decode(const std::uint8_t* data, std::size_t length) {
             const auto& ltpc = feed.ltpc();
             nexus::core::TickData tick{};
             tick.instrument_id = inst_id;
-            tick.exchange_ts   = static_cast<nexus::core::TimestampNs>(ltpc.ltt()) * 1000000ULL; // ms to ns
+            tick.exchange_ts   = to_epoch_ns(ltpc.ltt(), recv_ts);
             tick.recv_ts       = recv_ts;
             tick.ltp           = nexus::core::Price::from_double(ltpc.ltp());
             tick.volume        = static_cast<nexus::core::Quantity>(ltpc.ltq());
+            note_first_price(inst_id, tick.ltp);
 
             event_callback_(nexus::core::MarketEvent{tick});
             emitted_events++;
@@ -84,10 +106,11 @@ int MarketDataDecoder::decode(const std::uint8_t* data, std::size_t length) {
                     const auto& ltpc = mff.ltpc();
                     nexus::core::TickData tick{};
                     tick.instrument_id = inst_id;
-                    tick.exchange_ts   = static_cast<nexus::core::TimestampNs>(ltpc.ltt()) * 1000000ULL;
+                    tick.exchange_ts   = to_epoch_ns(ltpc.ltt(), recv_ts);
                     tick.recv_ts       = recv_ts;
                     tick.ltp           = nexus::core::Price::from_double(ltpc.ltp());
                     tick.volume        = static_cast<nexus::core::Quantity>(ltpc.ltq());
+                    note_first_price(inst_id, tick.ltp);
 
                     // Top of book if available
                     if (mff.has_marketlevel() && mff.marketlevel().bidaskquote_size() > 0) {
@@ -118,33 +141,17 @@ int MarketDataDecoder::decode(const std::uint8_t* data, std::size_t length) {
                     event_callback_(nexus::core::MarketEvent{book});
                     emitted_events++;
                 }
-
-                // Extract OHLC bar if present
-                if (mff.has_marketohlc() && mff.marketohlc().ohlc_size() > 0) {
-                    const auto& ohlc = mff.marketohlc().ohlc(0);
-                    nexus::core::BarData bar{};
-                    bar.instrument_id     = inst_id;
-                    bar.bar_open_ts       = static_cast<nexus::core::TimestampNs>(ohlc.ts()) * 1000000ULL;
-                    bar.interval_seconds  = 60; // 1m bar
-                    bar.open              = nexus::core::Price::from_double(ohlc.open());
-                    bar.high              = nexus::core::Price::from_double(ohlc.high());
-                    bar.low               = nexus::core::Price::from_double(ohlc.low());
-                    bar.close             = nexus::core::Price::from_double(ohlc.close());
-                    bar.volume            = static_cast<nexus::core::Quantity>(ohlc.volume());
-
-                    event_callback_(nexus::core::MarketEvent{bar});
-                    emitted_events++;
-                }
             } else if (full_feed.has_indexff()) {
                 const auto& iff = full_feed.indexff();
                 if (iff.has_ltpc()) {
                     const auto& ltpc = iff.ltpc();
                     nexus::core::TickData tick{};
                     tick.instrument_id = inst_id;
-                    tick.exchange_ts   = static_cast<nexus::core::TimestampNs>(ltpc.ltt()) * 1000000ULL;
+                    tick.exchange_ts   = to_epoch_ns(ltpc.ltt(), recv_ts);
                     tick.recv_ts       = recv_ts;
                     tick.ltp           = nexus::core::Price::from_double(ltpc.ltp());
                     tick.volume        = static_cast<nexus::core::Quantity>(ltpc.ltq());
+                    note_first_price(inst_id, tick.ltp);
 
                     event_callback_(nexus::core::MarketEvent{tick});
                     emitted_events++;

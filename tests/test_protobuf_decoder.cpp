@@ -116,10 +116,10 @@ static void test_full_feed_decode() {
     NEXUS_CHECK(response.SerializeToString(&serialized));
 
     int count = decoder.decode(reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());
-    NEXUS_CHECK(count == 3); // tick, book, bar
+    NEXUS_CHECK(count == 2); // tick and book; exchange OHLC is not a strategy bar
     NEXUS_CHECK(tick_count == 1);
     NEXUS_CHECK(book_count == 1);
-    NEXUS_CHECK(bar_count == 1);
+    NEXUS_CHECK(bar_count == 0);
 
     // Verify depth ladder
     NEXUS_CHECK(approx_eq(last_book.bids[0].first.to_double(), 3500.0));
