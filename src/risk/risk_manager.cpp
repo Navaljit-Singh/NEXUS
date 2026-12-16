@@ -25,13 +25,13 @@ RiskCheckResult RiskManager::check_order(nexus::core::InstrumentId /*id*/,
     }
 
     // 3. Quantity limit
-    if (qty >= limits_.max_order_quantity) {
+    if (qty > limits_.max_order_quantity) {
         return RiskCheckResult::RejectedQuantity;
     }
 
     // 4. Order value limit
     const double order_value = price.to_double() * static_cast<double>(qty);
-    if (order_value >= limits_.max_order_value_inr) {
+    if (order_value > limits_.max_order_value_inr) {
         return RiskCheckResult::RejectedValue;
     }
 
@@ -39,7 +39,7 @@ RiskCheckResult RiskManager::check_order(nexus::core::InstrumentId /*id*/,
     if (ref_price.raw != 0) {
         const double deviation_pct =
             std::abs(price.to_double() - ref_price.to_double()) / ref_price.to_double() * 100.0;
-        if (deviation_pct >= limits_.price_collar_pct) {
+        if (deviation_pct > limits_.price_collar_pct) {
             return RiskCheckResult::RejectedPriceCollar;
         }
     }
@@ -118,6 +118,7 @@ double RiskManager::realised_pnl() const noexcept {
 
 void RiskManager::reset_daily() noexcept {
     daily_pnl_.store(0.0, std::memory_order_relaxed);
+    kill_switch_.store(false, std::memory_order_release);
     orders_this_second_  = 0;
     last_order_epoch_ns_ = 0;
 }

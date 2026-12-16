@@ -118,25 +118,19 @@ public:
         return static_cast<std::uint64_t>(utc_sec) * 1000000000ULL;
     }
 
-    // Format epoch nanoseconds into UTC ISO8601 string: YYYY-MM-DDTHH:MM:SS.mmmmmmZ
+    // Format epoch nanoseconds into IST ISO8601 string: YYYY-MM-DDTHH:MM:SS.mmmmmm+05:30
     static void format_timestamp(std::uint64_t epoch_ns_val, char* out_buf, std::size_t buf_len) noexcept {
         if (buf_len < 36) return;
-        const auto epoch_s = static_cast<std::time_t>(epoch_ns_val / 1000000000ULL);
+        const IstTime ist = to_ist(epoch_ns_val);
         const auto us_remainder = static_cast<std::uint32_t>((epoch_ns_val / 1000ULL) % 1000000ULL);
 
-        std::tm tm_buf{};
-#if defined(_WIN32)
-        gmtime_s(&tm_buf, &epoch_s);
-#else
-        gmtime_r(&epoch_s, &tm_buf);
-#endif
-        std::snprintf(out_buf, buf_len, "%04d-%02d-%02dT%02d:%02d:%02d.%06uZ",
-                      (tm_buf.tm_year + 1900) % 10000,
-                      (tm_buf.tm_mon + 1) % 100,
-                      tm_buf.tm_mday % 100,
-                      tm_buf.tm_hour % 100,
-                      tm_buf.tm_min % 100,
-                      tm_buf.tm_sec % 100,
+        std::snprintf(out_buf, buf_len, "%04d-%02d-%02dT%02d:%02d:%02d.%06u+05:30",
+                      ist.year % 10000,
+                      ist.month % 100,
+                      ist.day % 100,
+                      ist.hour % 100,
+                      ist.minute % 100,
+                      ist.second % 100,
                       us_remainder);
     }
 };

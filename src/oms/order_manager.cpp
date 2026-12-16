@@ -164,7 +164,11 @@ void OrderManager::on_fill(nexus::core::OrderId  order_id,
         const auto pos_res = position_manager_.on_fill(
             o.instrument_id, o.side, applied_qty, fill_price);
         if (pos_res.realized_delta != 0.0) {
-            risk_mgr_.add_realized_pnl(pos_res.realized_delta);
+            // Deduct estimated Upstox MIS round-trip statutory + brokerage charges (~0.16% of notional)
+            // so RiskManager tracks true net P&L toward the Rs 300 daily loss limit.
+            const double est_round_trip_fees =
+                fill_price.to_double() * static_cast<double>(applied_qty) * 0.0016;
+            risk_mgr_.add_realized_pnl(pos_res.realized_delta - est_round_trip_fees);
         }
 
         if (o.filled_quantity >= o.quantity) {
