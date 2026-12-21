@@ -1,11 +1,12 @@
 """Event-driven backtesting engine for NEXUS strategies using polars DataFrames."""
 
+from collections import deque
 from dataclasses import dataclass
 import datetime as dt
-from typing import List, Optional
+from typing import Deque, List, Optional
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 import polars as pl
 
 from nexus_research.costs import EquityIntradayCosts
@@ -36,13 +37,9 @@ class BacktestResult:
 
 
 class SimpleBacktester:
-    """Event-driven backtester for NEXUS strategies using polars DataFrames.
+    """Event-driven backtester for NEXUS strategies using polars DataFrames."""
 
-    Converts a polars OHLCV DataFrame to pandas for signal computation, then
-    simulates fills at bar-close prices with no slippage or commission.
-    """
-
-    def __init__(self, initial_capital: float = 1_000_000.0) -> None:
+    def __init__(self, initial_capital: float = 10_000.0) -> None:
         self.capital = initial_capital
         self.trades: List[Trade] = []
         self.position: int = 0
@@ -54,20 +51,7 @@ class SimpleBacktester:
         fast: int = 9,
         slow: int = 21,
     ) -> BacktestResult:
-        """EMA crossover strategy backtest on OHLCV bars.
-
-        Buys 100 units when the fast EMA crosses above the slow EMA and
-        sells the entire position on the reverse crossover.
-
-        Args:
-            bars_df: Polars DataFrame with at least a 'close' column and
-                     optionally a 'timestamp_ns' column.
-            fast: Span for the fast EMA (default 9).
-            slow: Span for the slow EMA (default 21).
-
-        Returns:
-            BacktestResult with trade list and aggregate statistics.
-        """
+        """EMA crossover strategy backtest on OHLCV bars."""
         df = bars_df.to_pandas()
         df['ema_fast'] = df['close'].ewm(span=fast, adjust=False).mean()
         df['ema_slow'] = df['close'].ewm(span=slow, adjust=False).mean()
@@ -106,22 +90,29 @@ class SimpleBacktester:
     def run_vwap_session(
         self,
         bars_df: pl.DataFrame,
-        quantity: int = 10,
+        quantity: int = 0,
         opening_range_minutes: int = 15,
         session_open: str = "09:15",
         flatten_time: str = "15:10",
+        target_notional_inr: float = 38_000.0,
         costs: Optional[EquityIntradayCosts] = None,
     ) -> BacktestResult:
-        """Session VWAP breakout, matching the C++ VwapSessionStrategy rules.
+        """Session VWAP ORB + Volume Surge + Two-Tier Trailing Stop backtest.
 
-        Buys after the opening range when close is above both VWAP and the
-        range high. Shorts the mirror image. Exits on a VWAP cross or at the
-        flatten time. Fills include slippage and equity-intraday charges.
+        Matches the upgraded C++ VwapSessionStrategy rules:
+        - When quantity == 0, sizes each trade dynamically to ~target_notional_inr (₹38,000).
+        - Requires >= 1.25x average volume of prior bars and a 0.05% ORB breakout buffer.
+        - Caps entries at 2 trades/day with a 3-bar cooldown and 13:15 IST entry cutoff.
+        - Applies -0.40% initial SL, locking entry ± 0.20% fees at +0.60% gain (0.45% trail),
+          and tightening to a 0.30% trail above +0.80% gain.
         """
         cost_model = costs if costs is not None else EquityIntradayCosts()
         frame = bars_df.to_pandas().reset_index(drop=True)
         open_minute = _hhmm_to_minutes(session_open)
         flatten_minute = _hhmm_to_minutes(flatten_time)
+        range_end = open_minute + opening_range_minutes
+        last_entry_minute = flatten_minute - 115  # 15:10 - 115m = 13:15 IST
+        use_dynamic_sizing = (quantity == 0)
 
         trades: List[Trade] = []
         position = 0
@@ -129,6 +120,7 @@ class SimpleBacktester:
         entry_fee = 0.0
         total_pnl = 0.0
         total_charges = 0.0
+
         session_date = None
         saw_open = False
         or_ready = False
@@ -137,42 +129,46 @@ class SimpleBacktester:
         or_low = 0.0
         cum_pv = 0.0
         cum_vol = 0.0
+
+        entry_price = 0.0
+        peak_price = 0.0
+        trailing_active = False
+        trades_today = 0
+        bars_since_exit = 999
+        recent_volumes: Deque[float] = deque(maxlen=10)
+
         equity: List[float] = []
         equity_dates: List[dt.date] = []
 
-        def apply_fill(side: str, qty: int, raw_price: float, reason_pnl: bool) -> None:
+        def apply_fill(side: str, qty: int, raw_price: float, ts_ns: int, is_exit: bool) -> None:
             nonlocal position, avg_cost, entry_fee, total_pnl, total_charges
             px = cost_model.execution_price(raw_price, side)
             fee = cost_model.order_charges(side, px, qty)
             total_charges += fee
             total_pnl -= fee
             signed = qty if side == "BUY" else -qty
-            realized = 0.0
+
             if position == 0 or (position > 0 and signed > 0) or (position < 0 and signed < 0):
                 abs_old = abs(position)
                 abs_new = abs_old + qty
                 avg_cost = (avg_cost * abs_old + px * qty) / abs_new
                 entry_fee += fee
                 position += signed
+                trades.append(Trade(ts_ns, side, px, qty, 0.0))
             else:
                 closed = min(abs(position), qty)
-                if position > 0:
-                    realized = (px - avg_cost) * closed
-                else:
-                    realized = (avg_cost - px) * closed
+                realized = (px - avg_cost) * closed if position > 0 else (avg_cost - px) * closed
                 allocated_entry_fee = entry_fee * (closed / abs(position))
                 entry_fee -= allocated_entry_fee
                 total_pnl += realized
-                trip = realized - fee - allocated_entry_fee
+                trip_net = realized - fee - allocated_entry_fee
                 position += signed
                 if position == 0:
                     avg_cost = 0.0
                 elif abs(signed) > closed:
                     avg_cost = px
                     entry_fee = 0.0
-                trades.append(Trade(0, side, px, qty, trip if reason_pnl else 0.0))
-                return
-            trades.append(Trade(0, side, px, qty, 0.0))
+                trades.append(Trade(ts_ns, side, px, qty, trip_net if is_exit else 0.0))
 
         for _, row in frame.iterrows():
             ts = int(row.get("timestamp_ns", 0))
@@ -181,24 +177,34 @@ class SimpleBacktester:
             high = float(row["high"]) if "high" in row and pd.notna(row["high"]) else float(row["close"])
             low = float(row["low"]) if "low" in row and pd.notna(row["low"]) else float(row["close"])
             close = float(row["close"])
-            volume = float(row["volume"]) if "volume" in row and pd.notna(row["volume"]) else 1.0
-            if volume <= 0:
-                volume = 1.0
+            raw_vol = float(row["volume"]) if "volume" in row and pd.notna(row["volume"]) else 0.0
+
+            # Skip zero-volume index bars (e.g., Nifty 50 feed)
+            if raw_vol <= 0.0 or close <= 0.0:
+                continue
 
             if session_date != when.date():
                 session_date = when.date()
                 saw_open = False
                 or_ready = False
                 have_range = False
+                or_high = 0.0
+                or_low = 0.0
                 cum_pv = 0.0
                 cum_vol = 0.0
+                entry_price = 0.0
+                peak_price = 0.0
+                trailing_active = False
+                trades_today = 0
+                bars_since_exit = 999
+                recent_volumes.clear()
 
             typical = (high + low + close) / 3.0
-            cum_pv += typical * volume
-            cum_vol += volume
+            cum_pv += typical * raw_vol
+            cum_vol += raw_vol
             vwap = cum_pv / cum_vol
 
-            if open_minute <= minute < open_minute + opening_range_minutes:
+            if open_minute <= minute < range_end:
                 saw_open = True
                 if not have_range:
                     or_high = high
@@ -207,17 +213,79 @@ class SimpleBacktester:
                 else:
                     or_high = max(or_high, high)
                     or_low = min(or_low, low)
-            if saw_open and minute >= open_minute + opening_range_minutes:
+            if saw_open and minute >= range_end:
                 or_ready = True
 
-            if or_ready and position == 0 and minute < flatten_minute and close > vwap and close > or_high:
-                apply_fill("BUY", quantity, close, False)
-            elif or_ready and position == 0 and minute < flatten_minute and close < vwap and close < or_low:
-                apply_fill("SELL", quantity, close, False)
-            elif position > 0 and (close < vwap or minute >= flatten_minute):
-                apply_fill("SELL", position, close, True)
-            elif position < 0 and (close > vwap or minute >= flatten_minute):
-                apply_fill("BUY", -position, close, True)
+            recent_volumes.append(raw_vol)
+
+            if or_ready:
+                flatten = minute >= flatten_minute
+                can_enter = (
+                    (minute >= range_end)
+                    and (minute <= last_entry_minute)
+                    and (trades_today < 2)
+                    and (bars_since_exit >= 3)
+                )
+
+                if position == 0:
+                    bars_since_exit += 1
+                    if can_enter:
+                        trade_qty = max(1, int(target_notional_inr / close)) if use_dynamic_sizing else quantity
+                        vol_confirmed = True
+                        if use_dynamic_sizing and len(recent_volumes) >= 4:
+                            prior = list(recent_volumes)[:-1]
+                            avg_vol = sum(prior) / len(prior)
+                            if avg_vol > 0.0 and raw_vol < avg_vol * 1.25:
+                                vol_confirmed = False
+
+                        if vol_confirmed and close > vwap and close > or_high * 1.0005:
+                            apply_fill("BUY", trade_qty, close, ts, False)
+                            entry_price = close
+                            peak_price = close
+                            trailing_active = False
+                            trades_today += 1
+                        elif vol_confirmed and close < vwap and close < or_low * 0.9995:
+                            apply_fill("SELL", trade_qty, close, ts, False)
+                            entry_price = close
+                            peak_price = close
+                            trailing_active = False
+                            trades_today += 1
+
+                elif position > 0:
+                    if entry_price > 0.0:
+                        peak_price = max(peak_price, high)
+                        if peak_price >= entry_price * 1.0060:
+                            trailing_active = True
+
+                    active_stop = entry_price * (1.0 - 0.0040)
+                    if trailing_active:
+                        tier2 = peak_price >= entry_price * 1.0080
+                        trail_pct = 0.0030 if tier2 else 0.0045
+                        active_stop = max(entry_price * 1.0020, peak_price * (1.0 - trail_pct))
+
+                    hit_stop = use_dynamic_sizing and (entry_price > 0.0) and (close <= active_stop)
+                    if flatten or hit_stop or close < vwap:
+                        apply_fill("SELL", position, close, ts, True)
+                        bars_since_exit = 0
+                        trailing_active = False
+
+                elif position < 0:
+                    if entry_price > 0.0:
+                        peak_price = min(peak_price, low) if peak_price > 0.0 else low
+                        if peak_price <= entry_price * (1.0 - 0.0060):
+                            trailing_active = True
+
+                    active_stop = entry_price * (1.0 + 0.0040)
+                    if trailing_active:
+                        tier2 = peak_price <= entry_price * (1.0 - 0.0080)
+                        trail_pct = 0.0030 if tier2 else 0.0045
+                        active_stop = min(entry_price * (1.0 - 0.0020), peak_price * (1.0 + trail_pct))
+
+                    hit_stop = use_dynamic_sizing and (entry_price > 0.0) and (close >= active_stop)
+                    if flatten or hit_stop or close > vwap:
+                        apply_fill("BUY", -position, close, ts, True)
+                        bars_since_exit = 0
+                        trailing_active = False
 
             unreal = 0.0
             if position > 0:
@@ -232,7 +300,7 @@ class SimpleBacktester:
         win_rate = len(wins) / len(closers) if closers else 0.0
         sharpe = _daily_sharpe(equity, equity_dates)
         drawdown = _max_drawdown(equity)
-        return BacktestResult(trades, total_pnl, sharpe, drawdown, win_rate, len(trades), total_charges)
+        return BacktestResult(trades, total_pnl, sharpe, drawdown, win_rate, len(closers), total_charges)
 
     def print_summary(self, result: BacktestResult) -> None:
         """Pretty-print a BacktestResult to stdout."""

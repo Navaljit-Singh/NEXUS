@@ -26,6 +26,10 @@ IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 NAMES = {
     "NSE_EQ|INE002A01018": "Reliance",
     "NSE_EQ|INE467B01029": "TCS",
+    "NSE_EQ|INE090A01021": "ICICI Bank",
+    "NSE_EQ|INE238A01034": "Axis Bank",
+    "NSE_EQ|INE155A01022": "Tata Motors",
+    "NSE_EQ|INE296A01024": "Bajaj Finance",
     "NSE_INDEX|Nifty 50": "Nifty 50",
     "NSE_INDEX|Nifty Bank": "Nifty Bank",
 }
@@ -89,12 +93,25 @@ def engine_summary(log_text: str) -> list[str]:
     return rows
 
 
+def _resolve_backtest_qty(bars, cfg_qty: int, target_notional_inr: float = 38000.0) -> int:
+    if cfg_qty > 0:
+        return cfg_qty
+    first_close = 0.0
+    if hasattr(bars, "columns") and "close" in bars.columns and len(bars) > 0:
+        first_close = float(bars["close"][0])
+    elif hasattr(bars, "iloc") and len(bars) > 0:
+        first_close = float(bars.iloc[0]["close"])
+    if first_close > 0.0:
+        return max(1, int(target_notional_inr / first_close))
+    return 10
+
+
 def bar_results(cfg: dict, date: str) -> list[str]:
     from nexus_research.backtest import SimpleBacktester
     from nexus_research.data_loader import ParquetDataLoader
 
     interval = int(cfg["market_data"].get("synthetic_bar_interval_seconds", 60))
-    qty = int(cfg["strategy"].get("order_quantity", 10))
+    cfg_qty = int(cfg["strategy"].get("order_quantity", 10))
     loader = ParquetDataLoader(str(ROOT / "data"))
     backtester = SimpleBacktester()
     lines = []
@@ -105,9 +122,10 @@ def bar_results(cfg: dict, date: str) -> list[str]:
         except FileNotFoundError:
             lines.append(f"{name} ({key}, id {index}): no bar file yet.")
             continue
-        result = backtester.run_vwap_session(bars, quantity=qty)
+        effective_qty = _resolve_backtest_qty(bars, cfg_qty, target_notional_inr=38000.0)
+        result = backtester.run_vwap_session(bars, quantity=effective_qty)
         lines.append(
-            f"{name} ({key}, id {index}): after-cost P&L ₹{result.total_pnl:,.2f}, "
+            f"{name} ({key}, id {index}, qty {effective_qty}): after-cost P&L ₹{result.total_pnl:,.2f}, "
             f"charges ₹{result.charges:,.2f}, trades {result.total_trades}, "
             f"win rate {result.win_rate:.0%}, max drawdown {result.max_drawdown:.2%}."
         )
@@ -128,9 +146,11 @@ def build_report(date: str) -> str:
         kind = "cash MIS, paper-filled" if key.startswith("NSE_EQ|") else "index feed only; a cash order cannot trade this"
         targets.append(f"{name} — {key} ({kind})")
 
+    raw_qty = int(strategy.get("order_quantity", 10))
+    qty_label = "dynamic (~₹38,000 notional)" if raw_qty == 0 else str(raw_qty)
     summary = (
         f"Strategy {strategy.get('name', 'vwap_session')}, "
-        f"quantity {strategy.get('order_quantity', 10)}, "
+        f"quantity {qty_label}, "
         f"session {strategy.get('session_open', '09:15')}–{strategy.get('flatten_time', '15:10')} IST, "
         f"bars {cfg['market_data'].get('synthetic_bar_interval_seconds', 60)}s."
     )
