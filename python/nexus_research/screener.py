@@ -20,28 +20,51 @@ POSITIVE = (
     "beats",
     "growth",
     "upgrade",
+    "upgraded",
     "record",
     "profit",
+    "profits",
     "expansion",
     "approval",
     "partnership",
     "order",
+    "order win",
     "raises guidance",
     "raised guidance",
+    "surge",
+    "surges",
+    "rally",
+    "rallies",
+    "buy",
+    "outperform",
+    "dividend",
+    "bonus",
+    "buyback",
 )
 NEGATIVE = (
     "fraud",
     "probe",
     "downgrade",
+    "downgraded",
     "loss",
+    "losses",
     "default",
     "penalty",
+    "fine",
     "warning",
     "decline",
+    "declines",
     "slump",
+    "slumps",
     "investigation",
     "resign",
+    "resigns",
+    "sell",
+    "underperform",
+    "plunge",
+    "falls",
 )
+
 
 WEIGHTS = {
     "technical": 0.35,
@@ -79,6 +102,7 @@ class RankedStock:
     name: UniverseName
     score: float
     one_year_return: float | None
+    adr_20d: float | None
     growth: float | None
     technical: Pillar
     history_view: Pillar
@@ -93,6 +117,8 @@ class RankedStock:
             for part in (self.technical, self.history_view, self.fundamentals, self.news)
             if part.note
         ]
+        if self.adr_20d is not None and self.adr_20d >= 0.020:
+            notes.append(f"Wide 20d intraday swing ({self.adr_20d:.1%} ADR) suits VWAP ORB.")
         return " ".join(notes)
 
 
@@ -122,6 +148,24 @@ def _rsi(close: pd.Series, period: int = 14) -> pd.Series:
     loss = (-delta.clip(upper=0)).rolling(period).mean()
     rs = gain / loss.replace(0, np.nan)
     return 100 - (100 / (1 + rs))
+
+
+def compute_adr(history: pd.DataFrame, window: int = 20) -> float | None:
+    """Compute trailing Average Daily Range ((high - low) / close) for intraday MIS selection."""
+    if history is None or history.empty:
+        return None
+    if not {"high", "low", "close"}.issubset(history.columns):
+        return None
+    df = history[["high", "low", "close"]].astype(float).dropna()
+    if df.empty:
+        return None
+    tail = df.tail(window)
+    valid = tail[tail["close"] > 0]
+    if valid.empty:
+        return None
+    adr_series = (valid["high"] - valid["low"]) / valid["close"]
+    val = float(adr_series.mean())
+    return None if math.isnan(val) else val
 
 
 def technical_view(history: pd.DataFrame) -> tuple[Pillar, float | None]:
@@ -235,6 +279,7 @@ def rank_stocks(stocks: list[StockInput], subscribed: set[str] | None = None) ->
     ranked: list[RankedStock] = []
     for stock in stocks:
         technical, one_year = technical_view(stock.history)
+        adr_20d = compute_adr(stock.history, window=20)
         history = history_view(stock.history, one_year)
         fundamentals, growth = fundamental_view(stock.fundamentals, stock.name.sector)
         news = news_view(stock.headlines)
@@ -254,6 +299,7 @@ def rank_stocks(stocks: list[StockInput], subscribed: set[str] | None = None) ->
                 name=stock.name,
                 score=score,
                 one_year_return=one_year,
+                adr_20d=adr_20d,
                 growth=growth,
                 technical=technical,
                 history_view=history,
@@ -264,8 +310,6 @@ def rank_stocks(stocks: list[StockInput], subscribed: set[str] | None = None) ->
         )
     ranked.sort(key=lambda item: item.score, reverse=True)
     return ranked
-
-
 def forward_check(
     stocks: list[StockInput],
     holdout_sessions: int = 126,
@@ -326,6 +370,12 @@ def _pct(value: float | None) -> str:
     return f"{value:.0%}"
 
 
+def _pct_1d(value: float | None) -> str:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return "n/a"
+    return f"{value:.1%}"
+
+
 def _num(value: float | None) -> str:
     if value is None:
         return "n/a"
@@ -370,6 +420,7 @@ def render_html(
             f"<td>{index}</td>"
             f"<td>{html.escape(item.name.name)}<br><span class=\"meta\">{html.escape(item.name.symbol)} · {html.escape(tag)}</span></td>"
             f"<td>{_num(item.score)}</td>"
+            f"<td>{_pct_1d(item.adr_20d)}</td>"
             f"<td>{_pct(item.one_year_return)}</td>"
             f"<td>{_pct(item.growth)}</td>"
             f"<td>{html.escape(item.why)}</td>"
@@ -381,14 +432,14 @@ def render_html(
     else:
         fresh_paragraph = "Every name in this short list is already subscribed by the engine."
     lead = shown[0].name.name if shown else "none"
-    body_rows = "\n".join(rows) if rows else "<tr><td colspan=\"6\">No stock had enough history to score.</td></tr>"
+    body_rows = "\n".join(rows) if rows else "<tr><td colspan=\"7\">No stock had enough history to score.</td></tr>"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <title>NEXUS stock screen {html.escape(as_of)}</title>
   <style>
-    body {{ font-family: Georgia, serif; max-width: 52rem; margin: 2.5rem auto; padding: 0 1.25rem; color: #1c1917; background: #fafaf9; }}
+    body {{ font-family: Georgia, serif; max-width: 56rem; margin: 2.5rem auto; padding: 0 1.25rem; color: #1c1917; background: #fafaf9; }}
     h1 {{ font-size: 1.6rem; margin-bottom: 0.25rem; }}
     p, td {{ line-height: 1.45; }}
     table {{ width: 100%; border-collapse: collapse; margin-top: 1rem; }}
@@ -400,7 +451,7 @@ def render_html(
 <body>
   <h1>NEXUS stock screen {html.escape(as_of)}</h1>
   <p>This ranks {len(ranked)} liquid NSE names using the price trend, the path of that price, published growth and profitability, and the tone of recent headlines. The highest score today is {html.escape(lead)}. That is the strongest mix inside this list. It is not a forecast that this name will earn the highest future return.</p>
-  <p class="meta">Past price change is shown beside the score so the two are not confused. Published growth is the company's reported revenue or earnings growth, not a target price. News is a word count on headlines, not a full reading of the article. This screen does not place orders.</p>
+  <p class="meta">Intraday ADR (20d) measures the average daily (high - low) / close swing over the past 20 sessions—higher values (above 2.0%) offer wider intraday range for VWAP ORB trades. Past price change is shown beside the score so the two are not confused. This screen does not place orders.</p>
   <p>{fresh_paragraph}</p>
   <h2>What a past ranking earned afterward</h2>
   <p>{_forward_paragraph(forward)}</p>
@@ -410,6 +461,7 @@ def render_html(
         <th>Rank</th>
         <th>Name</th>
         <th>Score</th>
+        <th>Intraday ADR (20d)</th>
         <th>1-year price</th>
         <th>Published growth</th>
         <th>Why</th>
@@ -422,6 +474,33 @@ def render_html(
 </body>
 </html>
 """
+
+def _google_news_rss_titles(company_name: str, limit: int = 10) -> list[str]:
+    """Fetch recent India-focused headlines from Google News RSS without extra dependencies."""
+    import urllib.parse
+    import urllib.request
+    import xml.etree.ElementTree as ET
+
+    query = urllib.parse.quote(f"{company_name} NSE stock")
+    url = f"https://google.com{query}&hl=en-IN&gl=IN&ceid=IN:en"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    titles: list[str] = []
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+        for item in root.findall(".//item"):
+            title_el = item.find("title")
+            if title_el is not None and title_el.text:
+                # Strip trailing " - Publisher Name" so publisher words don't skew sentiment
+                clean = title_el.text.rsplit(" - ", 1)[0].strip()
+                if clean:
+                    titles.append(clean)
+            if len(titles) >= limit:
+                break
+    except Exception:
+        return []
+    return titles
 
 
 def _headline_titles(payload) -> list[str]:
@@ -452,7 +531,7 @@ def _flatten_info(info: dict) -> dict:
 
 def _close_frame(frame: pd.DataFrame) -> pd.DataFrame:
     if frame is None or frame.empty:
-        return pd.DataFrame(columns=["close", "volume"])
+        return pd.DataFrame(columns=["high", "low", "close", "volume"])
     if isinstance(frame.columns, pd.MultiIndex):
         for level in range(frame.columns.nlevels):
             labels = [str(value).lower() for value in frame.columns.get_level_values(level)]
@@ -463,14 +542,16 @@ def _close_frame(frame: pd.DataFrame) -> pd.DataFrame:
     renamed = frame.rename(columns={column: str(column).lower() for column in frame.columns})
     close_col = "close" if "close" in renamed.columns else "adj close" if "adj close" in renamed.columns else None
     if close_col is None:
-        return pd.DataFrame(columns=["close", "volume"])
+        return pd.DataFrame(columns=["high", "low", "close", "volume"])
     out = pd.DataFrame({"close": renamed[close_col]})
+    out["high"] = renamed["high"] if "high" in renamed.columns else out["close"]
+    out["low"] = renamed["low"] if "low" in renamed.columns else out["close"]
     out["volume"] = renamed["volume"] if "volume" in renamed.columns else 0.0
     return out.dropna(subset=["close"])
 
 
 def fetch_inputs(universe: tuple[UniverseName, ...] | list[UniverseName]) -> list[StockInput]:
-    """Download two years of daily prices, quote fundamentals, and headlines."""
+    """Download two years of daily prices, quote fundamentals, and India + Yahoo headlines."""
     import yfinance as yf
 
     symbols = [item.symbol for item in universe]
@@ -491,7 +572,7 @@ def fetch_inputs(universe: tuple[UniverseName, ...] | list[UniverseName]) -> lis
             try:
                 history = _close_frame(downloaded[item.symbol])
             except (KeyError, TypeError):
-                history = pd.DataFrame(columns=["close", "volume"])
+                history = pd.DataFrame(columns=["high", "low", "close", "volume"])
         fundamentals: dict = {}
         headlines: list[str] = []
         try:
@@ -501,6 +582,15 @@ def fetch_inputs(universe: tuple[UniverseName, ...] | list[UniverseName]) -> lis
         except Exception:
             fundamentals = {}
             headlines = []
+
+        # Merge India-specific Google News RSS headlines (deduplicated)
+        rss_titles = _google_news_rss_titles(item.name, limit=10)
+        seen = {h.lower() for h in headlines}
+        for title in rss_titles:
+            if title.lower() not in seen:
+                headlines.append(title)
+                seen.add(title.lower())
+
         inputs.append(StockInput(name=item, history=history, fundamentals=fundamentals, headlines=headlines))
     return inputs
 
